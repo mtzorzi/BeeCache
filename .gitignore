@@ -1,0 +1,7 @@
+/target/
+*.profraw
+*.profdata
+*.log
+.env
+.env.*
+!.env.example

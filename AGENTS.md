@@ -1,0 +1,33 @@
+# BeeCache — development instructions
+
+## Mission
+
+Build an original, high-performance, resource-aware key-value cache in Rust. This is also a learning project: help the maintainer improve systems-programming skills. Technical documentation, code, identifiers, comments, commit messages and PR descriptions are in English. Discuss and explain the work to the maintainer in Brazilian Portuguese unless asked otherwise.
+
+## Working agreement
+
+1. Read README.md, ROADMAP.md and the applicable accepted ADRs before proposing changes.
+2. Work in small, testable increments. Explain the problem, relevant Rust concepts, alternatives, trade-offs, and the proposed approach before implementation. Present meaningful checkpoints for human review; do not silently implement an entire release.
+3. Prefer correct, idiomatic safe Rust. Keep ownership and lifetimes explicit where useful. No unnecessary abstractions, macros, dependencies, lock-free data structures, custom allocators, or `unsafe`. Any proposed `unsafe` requires a documented safety argument, evidence, and maintainer approval.
+4. Implement only the task's scope. Do not add data types such as lists, hashes, sets, streams, scripting, or unrelated Redis capabilities without approval.
+5. Preserve shared-nothing worker ownership. No global lock or shared mutable hash table in the storage hot path. Bounded queues and explicit ownership are essential; benchmark cross-worker communication.
+6. Use `hashbrown`, `bytes`, and Tokio current-thread runtimes as established in the ADRs. Do not silently change them.
+7. All runtime/build dependencies must be open source and compatible with GPL-3.0-only. Review direct and transitive licenses, sources and notices; reject proprietary or source-available-only components. Do not copy competitor code. Use public protocol specifications and research papers for original implementation; review and attribute any explicitly approved reuse.
+8. Do not include personal details, credentials, tokens, production data or private information in code, documentation, logs or commits. Do not log raw keys, values or passwords.
+9. No cloud-specific, GitHub-specific or commercial service requirement at runtime or for local builds. GitHub and Codex are optional development tools.
+10. Use the repository's existing Git history and paths. Never overwrite unrelated user changes, force-push, merge to main, publish releases, or deploy without explicit approval. Use a task branch when appropriate.
+
+## Verification
+
+Once a Rust workspace exists, run applicable checks:
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace`
+- `cargo build --workspace --release` when relevant
+- `cargo deny check licenses` once configured
+
+Do not claim gates passed if they could not run. Add tests for changed behavior, error cases and protocol semantics. Optimize only with measurements; use controlled Linux benchmarks for public claims. WSL2 is suitable for development and preliminary measurements, not official comparisons.
+
+## Final handoff
+
+Report what changed and why, decisions made, tests and their actual results, unresolved risks, and a small learning exercise or relevant Rust concept. Flag any divergence from an ADR and request approval before changing it.
