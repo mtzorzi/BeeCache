@@ -64,3 +64,51 @@ performance thresholds in the quality gate. For Task 008 follow ADR-011 with
 controlled Linux hardware, resource limits, multiple workers, repeatable datasets,
 GET/SET mixes, independent load generation and repeated trials. Track CPU and
 RSS alongside latency. WSL runs are preliminary.
+
+## Agent workflows
+
+Open the BeeCache checkout as the workspace. If the agent cannot discover
+repository skills, read the linked SKILL.md directly. No global install is needed.
+
+| Request | Project skill | Expected evidence |
+| --- | --- | --- |
+| Resume a task, recover context or hand off unfinished work | [beecache-resume](../../.agents/skills/beecache-resume/SKILL.md) | Git state, note freshness, pending decision |
+| Review a Rust change against the ADRs | [beecache-review](../../.agents/skills/beecache-review/SKILL.md) | Affected paths, triggers, tests and residual risk |
+
+For example, ask `$beecache-review` to review the current diff for shutdown
+races, or `$beecache-resume` to reconstruct the last session without editing.
+Skills guide analysis. Only current maintainer instructions grant authority.
+
+### Local handoff
+
+Run from the repository root when pausing a task. This replaces the previous
+local note for this worktree. Use only non-sensitive summaries, as command
+arguments can also appear in shell history.
+
+```sh
+python3 scripts/handoff.py save \
+  --task "Review TCP shutdown" \
+  --evidence "Focused tests passed. Full checks pending." \
+  --next "Check idle connections before handoff."
+python3 scripts/handoff.py show
+```
+
+The note lives at `git rev-parse --git-path beecache-handoff.json`. It stays
+local and is not included in clones. The snapshot uses branch, HEAD and a
+digest of staged and unstaged diffs plus untracked, non-ignored file names
+and contents. Only the digest, Git identifiers and supplied summaries are
+stored. Ignored files, tool versions and external services are outside the
+snapshot. A matching note does not certify tests or authorize actions.
+If STALE appears, compare Git state before continuing. If the note is missing
+or unreadable, use the maintainer's request and Git history.
+
+### Architecture checks
+
+`./scripts/architecture.sh` runs workspace Clippy with unsafe code forbidden
+and the borrow-across-await lint enabled. It also rejects the Tokio
+rt-multi-thread feature in the resolved normal dependency tree. Run
+`cargo tree -e features -i tokio` to investigate unexpected activation.
+These checks cover the current target and selected features. Review worker
+ownership, queue bounds, data retention, cancellation and ordering manually
+with the tests linked above. Feature selection alone cannot prove runtime
+behavior. Run `./scripts/check.sh` for the complete local gate.
