@@ -23,7 +23,10 @@ impl Shard {
     /// Copy only the supplied slices so a small entry cannot pin a receive
     /// buffer. On replacement, keep the existing key and entry count.
     pub fn set(&mut self, key: &[u8], value: &[u8]) {
-        let value = Bytes::copy_from_slice(value);
+        self.set_owned(key, Bytes::copy_from_slice(value));
+    }
+
+    pub(crate) fn set_owned(&mut self, key: &[u8], value: Bytes) {
         match self.entries.entry_ref(key) {
             EntryRef::Occupied(mut entry) => {
                 entry.insert(value);

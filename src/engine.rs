@@ -1,0 +1,282 @@
+//! Fixed worker pool with one private shard per OS thread.
+use std::{
+    hash::{BuildHasher, RandomState},
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+};
+
+use bytes::Bytes;
+use tokio::{
+    runtime::Builder,
+    sync::{Semaphore, mpsc, oneshot},
+};
+
+use crate::storage::Shard;
+
+#[derive(Debug)]
+pub enum Error {
+    InvalidWorkers,
+    InvalidCapacity,
+    Startup(io::Error),
+    Closed,
+    WorkerUnavailable,
+    JoinFailed,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidWorkers => f.write_str("invalid worker count"),
+            Self::InvalidCapacity => f.write_str("invalid queue capacity"),
+            Self::Startup(e) => write!(f, "worker startup failed: {e}"),
+            Self::Closed => f.write_str("engine closed"),
+            Self::WorkerUnavailable => f.write_str("worker unavailable"),
+            Self::JoinFailed => f.write_str("worker or join task failed"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+
+enum Command {
+    Set(Bytes, Bytes, oneshot::Sender<()>),
+    Get(Bytes, oneshot::Sender<Option<Bytes>>),
+    Del(Bytes, oneshot::Sender<bool>),
+    Exists(Bytes, oneshot::Sender<bool>),
+    Wake,
+}
+
+impl Command {
+    fn execute(self, shard: &mut Shard) {
+        // Losing the reply receiver never rolls back an accepted write.
+        match self {
+            Self::Set(k, v, tx) => {
+                shard.set_owned(&k, v);
+                let _ = tx.send(());
+            }
+            Self::Get(k, tx) => {
+                let _ = tx.send(shard.get(&k).cloned());
+            }
+            Self::Del(k, tx) => {
+                let _ = tx.send(shard.delete(&k));
+            }
+            Self::Exists(k, tx) => {
+                let _ = tx.send(shard.exists(&k));
+            }
+            Self::Wake => {}
+        }
+    }
+}
+
+// Keep capacity permits separate from MPSC reservations. A suspended
+// producer must never hold the receiver open during shutdown.
+struct Queue {
+    tx: mpsc::Sender<(Command, Option<tokio::sync::OwnedSemaphorePermit>)>,
+    slots: Arc<Semaphore>,
+}
+
+type Inbox = mpsc::Receiver<(Command, Option<tokio::sync::OwnedSemaphorePermit>)>;
+
+impl Queue {
+    fn new(capacity: usize) -> (Self, Inbox) {
+        // One extra slot guarantees delivery of the shutdown wakeup.
+        let (tx, rx) = mpsc::channel(capacity + 1);
+        (
+            Self {
+                tx,
+                slots: Arc::new(Semaphore::new(capacity)),
+            },
+            rx,
+        )
+    }
+}
+
+struct Router {
+    hash: RandomState,
+    queues: Vec<Queue>,
+    closed: Arc<AtomicBool>,
+}
+
+impl Router {
+    fn owner(&self, key: &[u8]) -> usize {
+        (self.hash.hash_one(key) % self.queues.len() as u64) as usize
+    }
+
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            for queue in &self.queues {
+                queue.slots.close();
+                let _ = queue.tx.try_send((Command::Wake, None));
+            }
+        }
+    }
+}
+
+/// Cloneable access to the engine. Full queues suspend producers.
+/// Cancellation after enqueue discards only the reply.
+#[derive(Clone)]
+pub struct Client(Arc<Router>);
+
+impl Client {
+    async fn request<T>(
+        &self,
+        key: Bytes,
+        make: impl FnOnce(Bytes, oneshot::Sender<T>) -> Command,
+    ) -> Result<T, Error> {
+        let router = &self.0;
+        if router.closed.load(Ordering::SeqCst) {
+            return Err(Error::Closed);
+        }
+        let queue = &router.queues[router.owner(&key)];
+        let permit = queue
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::Closed)?;
+        if router.closed.load(Ordering::SeqCst) {
+            return Err(Error::Closed);
+        }
+        let (tx, rx) = oneshot::channel();
+        queue
+            .tx
+            .try_send((make(key, tx), Some(permit)))
+            .map_err(|_| {
+                if router.closed.load(Ordering::SeqCst) {
+                    Error::Closed
+                } else {
+                    Error::WorkerUnavailable
+                }
+            })?;
+        rx.await.map_err(|_| Error::WorkerUnavailable)
+    }
+
+    /// Transfers the value unchanged. Detach small slices of large buffers first.
+    pub async fn set(&self, key: Bytes, value: Bytes) -> Result<(), Error> {
+        self.request(key, |k, tx| Command::Set(k, value, tx)).await
+    }
+    pub async fn get(&self, key: Bytes) -> Result<Option<Bytes>, Error> {
+        self.request(key, Command::Get).await
+    }
+    pub async fn del(&self, key: Bytes) -> Result<bool, Error> {
+        self.request(key, Command::Del).await
+    }
+    pub async fn exists(&self, key: Bytes) -> Result<bool, Error> {
+        self.request(key, Command::Exists).await
+    }
+}
+
+async fn serve(mut rx: Inbox) {
+    let mut shard = Shard::new();
+    while let Some((command, slot)) = rx.recv().await {
+        drop(slot);
+        if matches!(command, Command::Wake) {
+            rx.close();
+        } else {
+            command.execute(&mut shard);
+        }
+    }
+}
+
+fn join_all(threads: Vec<JoinHandle<()>>) -> Result<(), Error> {
+    let mut result = Ok(());
+    for handle in threads {
+        if handle.join().is_err() {
+            result = Err(Error::JoinFailed);
+        }
+    }
+    result
+}
+
+/// Lifecycle owner. Drop signals shutdown without waiting for thread exit.
+pub struct Engine {
+    client: Client,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Engine {
+    /// Synchronous startup. Call before entering the application event loop.
+    pub fn start(workers: usize, capacity: usize) -> Result<Self, Error> {
+        if workers == 0 {
+            return Err(Error::InvalidWorkers);
+        }
+        if capacity == 0 || capacity >= Semaphore::MAX_PERMITS {
+            return Err(Error::InvalidCapacity);
+        }
+        let closed = Arc::new(AtomicBool::new(false));
+        let mut queues = Vec::new();
+        let mut threads = Vec::new();
+        queues
+            .try_reserve_exact(workers)
+            .map_err(|_| Error::InvalidWorkers)?;
+        threads
+            .try_reserve_exact(workers)
+            .map_err(|_| Error::InvalidWorkers)?;
+        for id in 0..workers {
+            let (tx, rx) = Queue::new(capacity);
+
+            let (ready, started) = std::sync::mpsc::sync_channel(1);
+            let worker = thread::Builder::new()
+                .name(format!("beecache-{id}"))
+                .spawn(move || match Builder::new_current_thread().build() {
+                    Ok(runtime) => {
+                        if ready.send(Ok(())).is_ok() {
+                            runtime.block_on(serve(rx));
+                        }
+                    }
+                    Err(err) => {
+                        let _ = ready.send(Err(Error::Startup(err)));
+                    }
+                });
+            let status = match worker {
+                Ok(handle) => {
+                    threads.push(handle);
+                    started.recv().unwrap_or(Err(Error::WorkerUnavailable))
+                }
+                Err(err) => Err(Error::Startup(err)),
+            };
+            if let Err(err) = status {
+                drop(tx);
+                drop(queues);
+                join_all(threads)?;
+                return Err(err);
+            }
+            queues.push(tx);
+        }
+        let router = Router {
+            hash: RandomState::new(),
+            queues,
+            closed,
+        };
+        Ok(Self {
+            client: Client(Arc::new(router)),
+            threads,
+        })
+    }
+
+    pub fn client(&self) -> Client {
+        self.client.clone()
+    }
+
+    /// Reject new and still-waiting requests, drain admitted commands and join
+    /// every worker. Must be polled inside a Tokio runtime.
+    pub async fn shutdown(mut self) -> Result<(), Error> {
+        self.client.0.close();
+        let threads = std::mem::take(&mut self.threads);
+        tokio::task::spawn_blocking(move || join_all(threads))
+            .await
+            .map_err(|_| Error::JoinFailed)?
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.client.0.close();
+    }
+}
+
+#[cfg(test)]
+mod tests;
