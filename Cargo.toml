@@ -5,3 +5,7 @@ edition = "2024"
 license = "GPL-3.0-only"
 description = "A binary-safe key-value cache in Rust"
 repository = "https://github.com/mtzorzi/BeeCache"
+
+[dependencies]
+bytes = "1.12.2"
+hashbrown = { version = "0.17.2", default-features = false }
