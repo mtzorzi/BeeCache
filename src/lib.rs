@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod resp2;
 pub mod storage;
 
 pub const BANNER: &str = concat!("BeeCache ", env!("CARGO_PKG_VERSION"));
