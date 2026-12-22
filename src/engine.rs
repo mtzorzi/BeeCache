@@ -1,7 +1,10 @@
 //! Fixed worker pool with one private shard per OS thread.
+pub mod tcp;
 use std::{
+    cell::RefCell,
     hash::{BuildHasher, RandomState},
     io,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -46,6 +49,7 @@ enum Command {
     Get(Bytes, oneshot::Sender<Option<Bytes>>),
     Del(Bytes, oneshot::Sender<bool>),
     Exists(Bytes, oneshot::Sender<bool>),
+    Launch(Box<dyn FnOnce(Rc<RefCell<Shard>>) + Send>),
     Wake,
 }
 
@@ -66,7 +70,7 @@ impl Command {
             Self::Exists(k, tx) => {
                 let _ = tx.send(shard.exists(&k));
             }
-            Self::Wake => {}
+            Self::Wake | Self::Launch(_) => unreachable!("control message in storage dispatch"),
         }
     }
 }
@@ -126,11 +130,17 @@ impl Client {
         key: Bytes,
         make: impl FnOnce(Bytes, oneshot::Sender<T>) -> Command,
     ) -> Result<T, Error> {
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(self.0.owner(&key), make(key, tx)).await?;
+        rx.await.map_err(|_| Error::WorkerUnavailable)
+    }
+
+    async fn enqueue(&self, id: usize, command: Command) -> Result<(), Error> {
         let router = &self.0;
         if router.closed.load(Ordering::SeqCst) {
             return Err(Error::Closed);
         }
-        let queue = &router.queues[router.owner(&key)];
+        let queue = &router.queues[id];
         let permit = queue
             .slots
             .clone()
@@ -140,18 +150,14 @@ impl Client {
         if router.closed.load(Ordering::SeqCst) {
             return Err(Error::Closed);
         }
-        let (tx, rx) = oneshot::channel();
-        queue
-            .tx
-            .try_send((make(key, tx), Some(permit)))
-            .map_err(|_| {
-                if router.closed.load(Ordering::SeqCst) {
-                    Error::Closed
-                } else {
-                    Error::WorkerUnavailable
-                }
-            })?;
-        rx.await.map_err(|_| Error::WorkerUnavailable)
+        queue.tx.try_send((command, Some(permit))).map_err(|_| {
+            if router.closed.load(Ordering::SeqCst) {
+                Error::Closed
+            } else {
+                Error::WorkerUnavailable
+            }
+        })?;
+        Ok(())
     }
 
     /// Transfers the value unchanged. Detach small slices of large buffers first.
@@ -170,13 +176,13 @@ impl Client {
 }
 
 async fn serve(mut rx: Inbox) {
-    let mut shard = Shard::new();
+    let shard = Rc::new(RefCell::new(Shard::new()));
     while let Some((command, slot)) = rx.recv().await {
         drop(slot);
-        if matches!(command, Command::Wake) {
-            rx.close();
-        } else {
-            command.execute(&mut shard);
+        match command {
+            Command::Wake => rx.close(),
+            Command::Launch(start) => start(shard.clone()),
+            op => op.execute(&mut shard.borrow_mut()),
         }
     }
 }
@@ -221,16 +227,18 @@ impl Engine {
             let (ready, started) = std::sync::mpsc::sync_channel(1);
             let worker = thread::Builder::new()
                 .name(format!("beecache-{id}"))
-                .spawn(move || match Builder::new_current_thread().build() {
-                    Ok(runtime) => {
-                        if ready.send(Ok(())).is_ok() {
-                            runtime.block_on(serve(rx));
+                .spawn(
+                    move || match Builder::new_current_thread().enable_io().build() {
+                        Ok(runtime) => {
+                            if ready.send(Ok(())).is_ok() {
+                                tokio::task::LocalSet::new().block_on(&runtime, serve(rx));
+                            }
                         }
-                    }
-                    Err(err) => {
-                        let _ = ready.send(Err(Error::Startup(err)));
-                    }
-                });
+                        Err(err) => {
+                            let _ = ready.send(Err(Error::Startup(err)));
+                        }
+                    },
+                );
             let status = match worker {
                 Ok(handle) => {
                     threads.push(handle);

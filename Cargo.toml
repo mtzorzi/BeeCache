@@ -9,7 +9,7 @@ repository = "https://github.com/mtzorzi/BeeCache"
 [dependencies]
 bytes = "1.12.2"
 hashbrown = { version = "0.17.2", default-features = false }
-tokio = { version = "1.55", default-features = false, features = ["rt", "sync"] }
+tokio = { version = "1.55", default-features = false, features = ["net", "rt", "sync"] }
 
 [dev-dependencies]
-tokio = { version = "1.55", default-features = false, features = ["time"] }
+tokio = { version = "1.55", default-features = false, features = ["time", "io-util"] }
