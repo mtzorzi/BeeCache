@@ -12,11 +12,11 @@ The order below is a proposed implementation sequence for approved architecture,
 ## M1 — First end-to-end vertical slice
 
 - [ ] Learn Cargo, Rust ownership, error handling and tests.
-- [ ] Establish a small Rust workspace and a server binary.
-- [ ] Worker-owned shards, one Tokio current-thread runtime per worker.
-- [ ] TCP connection handling, bounded inter-worker routing, local fast path.
-- [ ] Incremental binary-safe RESP2 parser and encoder.
-- [ ] PING, GET, SET, DEL and EXISTS; test client-visible behavior.
+- [x] Establish a small Rust workspace and a server binary.
+- [x] Worker-owned shards, one Tokio current-thread runtime per worker.
+- [x] TCP connection handling, bounded inter-worker routing, local fast path.
+- [x] Incremental binary-safe RESP2 parser and encoder.
+- [x] PING, GET, SET, DEL and EXISTS; test client-visible behavior.
 - [ ] Measure the initial implementation with one and multiple workers.
 
 ## M2 — Cache semantics and capacity

@@ -4,21 +4,27 @@ use beecache::{BANNER, engine::Engine};
 use std::{future::poll_fn, io, pin::pin, task::Poll};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Port zero lets independent test processes bind without a port race.
+    let port = match std::env::var("BEECACHE_PORT") {
+        Ok(value) => value.parse::<u16>()?,
+        Err(std::env::VarError::NotPresent) => 6380,
+        Err(err) => return Err(err.into()),
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build()?;
     let engine = Engine::start(2, 256)?;
     runtime.block_on(async {
-        let result = run(&engine).await;
+        let result = run(&engine, port).await;
         engine.shutdown().await?;
         result?;
         Ok(())
     })
 }
 
-async fn run(engine: &Engine) -> io::Result<()> {
+async fn run(engine: &Engine, port: u16) -> io::Result<()> {
     let listener = engine
-        .listen(([127, 0, 0, 1], 6380).into(), 128, server::handle)
+        .listen(([127, 0, 0, 1], port).into(), 128, server::handle)
         .await?;
     println!("{BANNER} listening on {}", listener.address);
     let mut stopped = pin!(listener.wait());

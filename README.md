@@ -16,7 +16,24 @@ BeeCache is an independent open-source engineering project to build a high-perfo
 - Fully open source: GPL-3.0-only, with no proprietary runtime dependency or paid feature tier.
 - Simple operations: built-in Prometheus metrics, structured logs, and sensible defaults.
 
-BeeCache is **pre-implementation**. This repository foundation describes intended capabilities, not features already delivered or measured. The initial release is memory-only; hybrid RAM/SSD storage, optional durability and high availability are future work.
+## Current implementation
+
+The in-memory server handles RESP2 PING, SET, GET, DEL and EXISTS. DEL and EXISTS
+accept one key each. The server binds to loopback and has no authentication,
+expiration, persistence or storage memory budget. Use synthetic data for local development.
+
+Run `cargo run --locked --release` and try `redis-cli -2 -p 6380 PING` in another
+terminal. Stop with Ctrl+C. The default port is 6380. Set `BEECACHE_PORT=0`
+to let the OS choose a free port and read it from the startup line.
+
+## Development commands
+
+- `./scripts/context.sh` summarizes local changes and open milestones.
+- `./scripts/check.sh` runs the quality gates and a real server smoke test.
+- `python3 scripts/harness.py bench` checks the local measurement workflow.
+
+See the [engineering harness](docs/development/HARNESS.md) for prerequisites,
+task handoff, isolation, report fields and measurement limits.
 
 ## Documentation
 

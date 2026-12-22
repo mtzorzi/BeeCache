@@ -1,0 +1,151 @@
+"""Exercise a private release build over loopback. Requires Linux and Python 3.10+."""
+import argparse
+import hashlib
+import json
+import math
+import os
+import platform
+import re
+import select
+import signal
+import socket
+import subprocess
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def output(*args):
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def build():
+    messages = output("cargo", "build", "--locked", "--release", "--bin", "beecache",
+                      "--message-format=json-render-diagnostics")
+    for line in messages.splitlines():
+        artifact = json.loads(line)
+        if artifact.get("executable") and artifact["target"]["name"] == "beecache":
+            return Path(artifact["executable"])
+    raise RuntimeError("Cargo did not report the server executable")
+
+
+@contextmanager
+def server(binary):
+    with subprocess.Popen([binary], cwd=ROOT, stdout=subprocess.PIPE,
+                          env={**os.environ, "BEECACHE_PORT": "0"}) as child:
+        try:
+            if not select.select([child.stdout], [], [], 5)[0]:
+                raise TimeoutError("server startup timed out")
+            match = re.fullmatch(rb"BeeCache \S+ listening on 127\.0\.0\.1:(\d+)\n",
+                                 child.stdout.readline(256))
+            if not match or child.poll() is not None:
+                raise RuntimeError("server failed to announce its loopback endpoint")
+            yield ("127.0.0.1", int(match[1]))
+        finally:
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT)
+            try:
+                code = child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+                raise
+        if code:
+            raise RuntimeError(f"server exited with status {code}")
+
+
+def request(*args):
+    return b"*%d\r\n" % len(args) + b"".join(
+        b"$%d\r\n" % len(arg) + arg + b"\r\n" for arg in args)
+
+
+def exchange(sock, wire, expected):
+    sock.sendall(wire)
+    reply = bytearray()
+    while len(reply) < len(expected):
+        chunk = sock.recv(len(expected) - len(reply))
+        if not chunk:
+            raise EOFError("server closed before completing the reply")
+        reply.extend(chunk)
+    if reply != expected:
+        raise ValueError("unexpected RESP2 reply")
+
+
+def smoke(endpoint):
+    key = b"\x00\xff\r\n"
+    with socket.create_connection(endpoint, timeout=3) as first:
+        exchange(first, request(b"PING"), b"+PONG\r\n")
+        exchange(first, request(b"SET", key, b"\xff\x00"), b"+OK\r\n")
+        with socket.create_connection(endpoint, timeout=3) as second:
+            pipeline = b"".join(request(op, key) for op in
+                                (b"GET", b"EXISTS", b"DEL", b"GET"))
+            exchange(second, pipeline, b"$2\r\n\xff\x00\r\n:1\r\n:1\r\n$-1\r\n")
+        exchange(first, request(b"EXISTS", key), b":0\r\n")
+        first.shutdown(socket.SHUT_WR)
+        if first.recv(1):
+            raise ValueError("unexpected trailing response")
+
+
+def benchmark(endpoint, count, warmup):
+    wire, expected = request(b"PING"), b"+PONG\r\n"
+    samples = []
+    with socket.create_connection(endpoint, timeout=3) as sock:
+        for _ in range(warmup):
+            exchange(sock, wire, expected)
+        start = time.perf_counter_ns()
+        for _ in range(count):
+            before = time.perf_counter_ns()
+            exchange(sock, wire, expected)
+            samples.append(time.perf_counter_ns() - before)
+        elapsed = time.perf_counter_ns() - start
+    samples.sort()
+    return {
+        "workload": "RESP2 PING", "clients": 1, "pipeline_depth": 1,
+        "requests": count, "warmup": warmup, "elapsed_ns": elapsed,
+        "requests_per_second": count * 1_000_000_000 / elapsed,
+        "round_trip_ns": {f"p{p}": samples[math.ceil(p * count / 100) - 1]
+                          for p in (50, 95, 99)},
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    modes.add_parser("smoke")
+    bench = modes.add_parser("bench")
+    bench.add_argument("--requests", type=int, default=1000)
+    bench.add_argument("--warmup", type=int, default=100)
+    args = parser.parse_args()
+    if args.mode == "bench" and not (1 <= args.requests <= 1_000_000
+                                    and 0 <= args.warmup <= 1_000_000):
+        parser.error("expected 1..1000000 requests and 0..1000000 warmup requests")
+    binary = build()
+    with server(binary) as endpoint:
+        smoke(endpoint)
+        if args.mode == "bench":
+            result = benchmark(endpoint, args.requests, args.warmup)
+    if args.mode == "smoke":
+        print("PASS: release binary, RESP2, two clients, binary pipeline, shutdown")
+        return
+    result.update(
+        schema=1, timestamp=datetime.now(timezone.utc).isoformat(),
+        revision=output("git", "rev-parse", "HEAD"),
+        dirty=bool(output("git", "status", "--porcelain")),
+        binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+        kernel=platform.release(), arch=platform.machine(),
+        available_cpus=len(os.sched_getaffinity(0)), python=platform.python_version(),
+        rustc=output("rustc", "-V"), profile="release",
+    )
+    directory = ROOT / "target" / "harness"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"ping-{time.time_ns()}.json"
+    with path.open("x") as report:
+        json.dump(result, report, indent=2)
+    print(path)
+
+
+if __name__ == "__main__":
+    main()

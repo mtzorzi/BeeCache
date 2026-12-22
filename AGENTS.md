@@ -17,9 +17,17 @@ Build an original, high-performance, resource-aware key-value cache in Rust. Thi
 9. No cloud-specific, GitHub-specific or commercial service requirement at runtime or for local builds. GitHub and Codex are optional development tools.
 10. Use the repository's existing Git history and paths. Never overwrite unrelated user changes, force-push, merge to main, publish releases, or deploy without explicit approval. Use a task branch when appropriate.
 
+## Session workflow
+
+Run `./scripts/context.sh` for a read-only snapshot. Follow the source map and
+handoff checklist in [the engineering harness](docs/development/HARNESS.md).
+Confirm the active task from the maintainer. Open roadmap items are context,
+not authorization to start unrelated changes. Record the initial test result
+and distinguish existing changes from this task in the handoff.
+
 ## Verification
 
-Once a Rust workspace exists, run applicable checks:
+Run `./scripts/check.sh` on Linux/WSL for the gates below plus a release-binary smoke test. For targeted work, report which checks ran.
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
