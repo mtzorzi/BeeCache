@@ -7,7 +7,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Port zero lets independent test processes bind without a port race.
     let port = match std::env::var("BEECACHE_PORT") {
         Ok(value) => value.parse::<u16>()?,
-        Err(std::env::VarError::NotPresent) => 6380,
+        Err(std::env::VarError::NotPresent) => 6379,
         Err(err) => return Err(err.into()),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()

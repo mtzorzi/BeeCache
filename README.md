@@ -22,8 +22,8 @@ The in-memory server handles RESP2 PING, SET, GET, DEL and EXISTS. DEL and EXIST
 accept one key each. The server binds to loopback and has no authentication,
 expiration, persistence or storage memory budget. Use synthetic data for local development.
 
-Run `cargo run --locked --release` and try `redis-cli -2 -p 6380 PING` in another
-terminal. Stop with Ctrl+C. The default port is 6380. Set `BEECACHE_PORT=0`
+Run `cargo run --locked --release` and try `redis-cli -2 PING` in another
+terminal. Stop with Ctrl+C. The default port is 6379. Set `BEECACHE_PORT=0`
 to let the OS choose a free port and read it from the startup line.
 
 ## Development commands
