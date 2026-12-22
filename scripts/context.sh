@@ -15,3 +15,11 @@ grep -E '^## |^- \[ \]' ROADMAP.md || true
 printf '\nRead AGENTS.md, README.md, ROADMAP.md and docs/development/HARNESS.md.\n'
 printf 'Select applicable decisions from docs/adr/README.md before editing.\n'
 python3 scripts/handoff.py show
+printf '\nExecution plans awaiting work or review\n'
+for plan in docs/plans/[0-9]*.md; do
+    [[ -f "$plan" ]] || continue
+    status=$(sed -n 's/^Status: //p' "$plan")
+    if [[ "$status" != complete ]]; then
+        printf '%s (%s)\n' "$plan" "${status:-unknown}"
+    fi
+done

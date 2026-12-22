@@ -37,6 +37,10 @@ task handoff, isolation, report fields and measurement limits.
 
 ## Documentation
 
+- [Execution plan example](docs/plans/007.3-agent-harness.md)
+- [Architecture map](docs/architecture/MAP.md)
+- [Golden principles](docs/architecture/PRINCIPLES.md)
+- [Agent evaluations](docs/evaluations/README.md)
 - [Roadmap](ROADMAP.md)
 - [Architecture decisions](docs/adr/README.md)
 - [Prior art and references](docs/research/PRIOR_ART.md)

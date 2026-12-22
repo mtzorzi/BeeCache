@@ -8,14 +8,15 @@ and open work without fetching, installing packages or starting the server.
 Read AGENTS.md, README.md, ROADMAP.md and relevant accepted decisions.
 Check the current code when documentation and Git disagree.
 
-| Area | Source and nearby tests | ADRs |
-| --- | --- | --- |
-| Binary entry ownership | src/storage.rs | 004 |
-| Routing, admission and shutdown | src/engine.rs, src/engine/tests.rs | 003, 005, 008 |
-| TCP and local access | src/engine/tcp.rs, src/engine/tests.rs | 003, 008, 010 |
-| RESP2 framing | src/resp2.rs, src/resp2/tests.rs | 002, 010 |
-| Commands and executable | src/server.rs, src/server/tests.rs, src/main.rs | 002, 008 |
-| Tooling and measurements | scripts/, deny.toml | 000, 011 |
+Use the [architecture map](../architecture/MAP.md) to locate code, tests and
+ADRs, then choose checks from the [golden principles](../architecture/PRINCIPLES.md).
+
+For multi-step work, copy [the plan template](../plans/TEMPLATE.md) to
+`docs/plans/<task>-<topic>.md`. Keep the goal, exclusions and starting revision
+stable. Record progress with evidence, blockers and changes in direction.
+A small isolated edit can use a short explanation in chat. See
+[007.3](../plans/007.3-agent-harness.md) for an example and
+[agent evaluations](../evaluations/README.md) for repeatable review exercises.
 
 1. State the requested outcome, exclusions and acceptance checks. Identify existing edits to preserve.
 2. Run `cargo test --workspace --locked` before changing Rust. Report baseline failures separately.
@@ -31,7 +32,7 @@ Use Git, Bash, a Rust toolchain supporting the workspace and lockfile, rustfmt,
 Clippy, cargo-deny and Python 3.10+ with the standard library. The first Cargo
 build may fetch crates. The harness requires no Redis installation or cloud service.
 
-Run `./scripts/check.sh`. The script stops on the first failed gate. It checks
+Run `./scripts/check.sh`. The script stops on the first failed gate. It checks harness links and Rust source map coverage,
 formatting, Clippy, workspace tests, release build, licenses, the binary smoke
 test and Git whitespace for tracked staged and unstaged changes. License policy
 checks complement manual review of new dependencies and notices.

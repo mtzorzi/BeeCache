@@ -25,6 +25,11 @@ Confirm the active task from the maintainer. Open roadmap items are context,
 not authorization to start unrelated changes. Record the initial test result
 and distinguish existing changes from this task in the handoff.
 
+For complex tasks use [execution plans](docs/plans/TEMPLATE.md). Consult the
+[architecture map](docs/architecture/MAP.md) and [golden principles](docs/architecture/PRINCIPLES.md)
+when choosing checks. Use [agent evaluations](docs/evaluations/README.md)
+to exercise the harness. A plan is context, never permission to publish.
+
 For session recovery or a requested handoff, use
 [beecache-resume](.agents/skills/beecache-resume/SKILL.md). For architectural
 reviews, use [beecache-review](.agents/skills/beecache-review/SKILL.md).

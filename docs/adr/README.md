@@ -1,6 +1,6 @@
 # Architecture decision records
 
-Decision statuses describe the architecture agreed during planning; nothing is implemented yet. Details called out as candidates/open questions are not silently approved.
+Decision status records design approval. See the [architecture map](../architecture/MAP.md) for implemented behavior. Details called out as candidates/open questions are not silently approved.
 
 | ADR | Decision | Status |
 | --- | --- | --- |

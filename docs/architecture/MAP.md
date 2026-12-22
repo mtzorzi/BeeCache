@@ -1,0 +1,61 @@
+# BeeCache architecture map
+
+The [library entry point](../../src/lib.rs) exports engine, storage and RESP2. The [ADR index](../adr/README.md) also
+includes planned capabilities. Update this map when moving ownership or a boundary.
+
+```mermaid
+flowchart TD
+    A[main] --> B[Engine start]
+    B --> C[Worker 0 listener]
+    C -->|round robin| D[Worker LocalSet and TCP session]
+    D --> E[RESP2 decoder]
+    E --> F[Sequential command dispatch]
+    F -->|PING| H[Reply encoder]
+    F -->|key| G{Owner local?}
+    G -->|yes| I[Direct shard access]
+    G -->|no| J[Bounded owner queue]
+    J --> K[Owner shard]
+    K -->|oneshot| H
+    I --> H
+    H --> D
+```
+
+| Boundary | Implementation | Evidence | ADRs |
+| --- | --- | --- | --- |
+| Process and lifecycle | [main](../../src/main.rs), [Engine](../../src/engine.rs) | [release smoke](../../scripts/harness.py) | 003, 005, 010 |
+| Listener, socket transfer and sessions | [tcp](../../src/engine/tcp.rs) | [loopback tests](../../src/engine/tests.rs) | 003, 008 |
+| Framing and encoding | [resp2](../../src/resp2.rs) | [split and EOF tests](../../src/resp2/tests.rs) | 002, 010 |
+| Sequential dispatch | [server](../../src/server.rs) | [pipeline tests](../../src/server/tests.rs) | 002, 008 |
+| Routing and bounded admission | [Client and Router](../../src/engine.rs) | [shutdown tests](../../src/engine/tests.rs) | 003, 008 |
+| Binary entry ownership | [Shard and tests](../../src/storage.rs) | borrowed reads, owned writes | 004 |
+| Engineering checks | [quality gate](../../scripts/check.sh), [licenses](../../deny.toml) | [harness](../development/HARNESS.md) | 000, 011 |
+
+## Follow a GET
+
+1. The process starts two workers with queue capacity 256. Worker zero binds
+   loopback, normally port 6379. A permit limits active sessions to 128 per
+   listener. The accepting worker hands a nonblocking socket to the chosen
+   worker for registration with its I/O driver. Connection assignment is
+   independent of the randomized key hash.
+2. Each OS thread runs one current-thread Tokio runtime and LocalSet.
+   The handler reads up to 8192 bytes at a time. The decoder retains partial
+   state, caps the wire frame at 1 MiB and allows at most 16 arguments.
+   The next request waits for the current effect and reply write.
+3. Session::get checks the owner. Local access clones the stored Bytes while
+   borrowing the worker's Rc<RefCell<Shard>>. The borrow ends before any await.
+   Remote access calls Client::get. Router selects an owner, admission waits
+   for its semaphore, and the queued command carries a oneshot reply sender.
+   The owner releases the queue slot on receive. No shard reference crosses threads.
+4. The connection worker encodes a missing value as a null bulk string and
+   an empty value as a zero-length bulk string. A framing failure ends the
+   connection. A valid frame with a command error permits another command.
+
+## Saturation and shutdown
+
+A full queue suspends admission. One extra channel position is reserved for
+Wake. Router::close closes admission and wakes receivers. The worker closes
+its inbox and drains admitted storage commands. Dropping a reply receiver
+cannot undo an admitted write. Engine::shutdown joins threads on a blocking
+task. LocalSet teardown can cancel open handlers before replies reach peers.
+Queue capacity limits messages, not total bytes or waiting clients. Storage
+has no eviction or global memory budget. See the [review guide](PRINCIPLES.md).
