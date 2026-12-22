@@ -2,6 +2,8 @@
 
 **Fast. Efficient. Open.**
 
+> I dedicate BeeCache to my son Bernardo, with love.
+
 BeeCache is an independent open-source engineering project to build a high-performance, self-tuning, binary-safe key-value cache in Rust.
 
 ## Vision
