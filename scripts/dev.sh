@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 die() { echo "$*" >&2; exit 2; }
-usage() { die "Usage: scripts/dev.sh [--runtime podman|docker] build|shell|test|check|run"; }
+usage() { die "Usage: scripts/dev.sh [--runtime podman|docker] build|scan|shell|test|check|run"; }
 runtime=${BEECACHE_CONTAINER_RUNTIME:-}
 if [[ ${1:-} == --runtime ]]; then
     [[ $# == 3 && -n $2 ]] || usage
@@ -10,7 +10,7 @@ if [[ ${1:-} == --runtime ]]; then
 fi
 [[ $# == 1 ]] || usage
 case "$1" in
-    build) ;;
+    build|scan) ;;
     shell) cmd=(bash) ;;
     test) cmd=(cargo test --locked --workspace) ;;
     check) cmd=(./scripts/check-local.sh) ;;
@@ -55,13 +55,9 @@ else
     machine=$(docker info --format '{{.Architecture}}')
 fi
 [[ $(arch "$machine") == "$native" ]] || die "Use a native container engine"
-image="localhost/beecache-dev:008.02-$native-$uid-$gid"
-if [[ $1 == build ]]; then
-    context=$(mktemp -d)
-    trap 'unlink "$context/Containerfile" && rmdir "$context"' EXIT
-    cp Containerfile "$context/"
-    (cd "$context" && "$runtime" "${build[@]}" -t "$image" .)
-    exit 0
+image="localhost/beecache-dev:008.03-$native-$uid-$gid"
+if [[ $1 == scan || $1 == build ]]; then
+    exec python3 -I scripts/image_security.py "$runtime" "$image" "${build[@]}"
 fi
 
 common=$(git rev-parse --path-format=absolute --git-common-dir)

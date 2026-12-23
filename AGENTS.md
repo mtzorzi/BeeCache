@@ -43,6 +43,8 @@ Start new changes from current origin/main. Resume the existing branch and PR fo
 After authorization to publish a task, push only its branch, open or update one
 PR targeting main and request Codex review. Report its URL and the observed
 review state. Leave merging to the maintainer unless explicitly authorized.
+For security or infrastructure changes, also request `@codex security review`
+separately. Track both results against the latest head before merging.
 Read-only tasks and local exercises do not create branches or PRs.
 
 ## Review guidelines
@@ -61,6 +63,8 @@ Run `./scripts/check-local.sh` on Linux/WSL or via [the container](docs/developm
 (`./scripts/dev.sh check`) before requesting human review
 and again on the final task commit before pushing. Implement, validate, fix
 and revalidate. The CI entry point alone does not satisfy this requirement.
+Container infrastructure changes also require the host-side image gate
+`./scripts/dev.sh scan` as described in [security](docs/development/SECURITY.md).
 Follow [local security gates](docs/development/SECURITY.md) for pinned tools
 and synthetic controls. Missing tools, incomplete scans and failed checks
 block publication. Never bypass a rule, add an exception or change the

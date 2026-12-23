@@ -13,5 +13,8 @@
 ## Decision
 
 <!-- Track review findings and remaining risks. A review request is not a completed review. -->
+Security or infrastructure change? Record both Codex code and security review
+links, head SHA, status and findings here (or explain why security is N/A).
+
 - [ ] Agent feedback checked against the latest changes
 - [ ] Maintainer approved the merge

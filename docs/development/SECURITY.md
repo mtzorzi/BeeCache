@@ -2,6 +2,13 @@
 
 ## Install the open-source tools
 
+Prefer the rebuilt Gitleaks in the [development image](LOCAL_ENVIRONMENT.md).
+The upstream 8.30.1 Linux amd64 binary below contains known vulnerable Go
+dependencies. Matching its version and checksum alone does not remediate them.
+For a patched native installation use the same source, module overrides and
+build flags as the Containerfile with Go 1.27.5. Do not assume this image
+scan covers binaries installed directly on the host.
+
 Use Linux or WSL2, Git, Bash, Python 3.10+, Rust with Clippy and rustfmt,
 and a writable /dev/shm. The setup below targets Linux x86-64 and uses
 curl, GNU tar and sha256sum. Use a trusted PATH. Verify the release identity
@@ -101,3 +108,72 @@ are uploaded. Use a full clone with a current origin/main tracking ref.
 - The gate trusts the local toolchain and checked-out scripts. Review changes
   to build scripts and tooling before execution. This is a procedural local
   requirement, not enforcement on other machines or a substitute for review.
+
+## Development image gate
+
+On changes to the Containerfile, build/scan tooling or digest policy, run
+these commands from the checkout on the host before review and repeat
+the checks on the final commit. The ordinary local gate remains mandatory.
+No container engine is needed for native-only application work.
+
+```bash
+# Once per scanner version, after reviewing the release checksums
+./scripts/install-grype.sh
+python3 -B scripts/test_image_security.py
+python3 -I scripts/check_base.py
+./scripts/dev.sh scan
+./scripts/dev.sh check
+printf 'python3 -I scripts/test_security.py\n' | ./scripts/dev.sh shell
+```
+
+Use Python 3.10+, Bash, curl, tar, sha256sum or shasum, and a trusted local
+Podman or Docker engine. The [installer](../../scripts/install-grype.sh)
+checks [Grype 0.124.0](https://github.com/anchore/grype/releases/tag/v0.124.0)
+(Apache-2.0) against pinned release SHA-256 values before installing to
+~/.local/bin. Review all four hashes on upgrades. Allow several GiB for
+the cached vulnerability database, private temporary archive and build layers.
+
+The [scanner](../../scripts/image_security.py) builds the current recipe,
+exports the untagged candidate by immutable ID and checks the ID returned
+by Grype. Both build and scan use this path. Only after policy success
+does the engine tag that exact ID. Build, export, scanner and policy failures
+leave the prior tag intact. Untagged layers may remain in the local cache. Only
+the final Linux filesystem for the current platform is scanned. No scanner
+socket mount, uploaded image or stored raw report. The engine and scripts
+must be trusted. Network access is needed for public downloads and database
+updates. An isolated scanner home prevents local ignore files and settings
+from changing policy. [Grype database checks](https://oss.anchore.com/docs/reference/grype/configuration/)
+require a successful update check, integrity verification and age at most
+120 hours. Missing tools, malformed results and failures block publication.
+
+Block every High or Critical match with a published fix (state fixed).
+Report all severity/state counts. Review residual High and Critical IDs
+with the maintainer even for not-fixed, unknown and wont-fix states.
+A match is a package/advisory pair, not proof of exploitability. To triage
+locally, export the full build ID with the same engine's save command to a
+private temporary archive and run the pinned Grype on docker-archive:PATH.
+Keep reports private. Record decisions before merge. Rebuild and rescan
+after remediation. The gate does not cover host tools, discarded builder
+layers or other architectures. It complements Gitleaks and cargo-deny.
+
+Gitleaks 8.30.1 uses the upstream gore2regex build tag and version flag.
+The [recipe](../../Containerfile) pins the source archive and Go tarballs,
+keeps the public Go checksum database enabled and runs go mod verify.
+It overrides brotli, compress, x/text and xz to remediate the upstream
+binary. Review upstream changes, licenses and pins before reverting overrides.
+
+## Weekly digest review
+
+Run `python3 -I scripts/check_base.py` weekly and whenever changing the
+base. It compares Docker Hub's official tag to the multi-platform index
+and checks Linux amd64 and arm64. Investigate drift before updating.
+Never substitute a single-platform digest or silently follow a mutable tag.
+
+[Renovate configuration](../../renovate.json) limits discovery to the
+Containerfile Rust tag comment and digest. An optional self-hosted Renovate
+runner must be separately authorized and scheduled during Monday 00:00–05:59
+UTC. The configuration alone does not start a service. Keep automerge off.
+Use the manual check until a runner is enabled. For a refresh, verify the
+upstream index, review the diff, repeat the gates and request both reviews
+per [HARNESS](HARNESS.md#branch-and-review-workflow). Review toolchain
+version changes separately. Never publish the development image.

@@ -7,7 +7,7 @@ MAP = ROOT / "docs/architecture/MAP.md"
 
 
 def check(root, source_map):
-    docs = [root / "AGENTS.md", root / "README.md", root / "docs/adr/README.md",
+    docs = [root / "SECURITY.md", root / "AGENTS.md", root / "README.md", root / "docs/adr/README.md",
             root / "docs/development/HARNESS.md", root / "docs/development/SECURITY.md",
             root / "docs/development/LOCAL_ENVIRONMENT.md"]
     for directory in ("architecture", "plans", "evaluations"):

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["custom.regex"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Containerfile$/"],
+      "matchStrings": ["# Rust base tag: (?<currentValue>[^\\s]+)\\s+FROM docker\\.io/library/rust@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "depNameTemplate": "docker.io/library/rust",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    }
+  ],
+  "schedule": ["* 0-5 * * 1"],
+  "timezone": "Etc/UTC",
+  "automerge": false,
+  "packageRules": [
+    {
+      "matchUpdateTypes": ["major", "minor", "patch", "pin", "rollback", "replacement"],
+      "enabled": false
+    }
+  ]
+}
