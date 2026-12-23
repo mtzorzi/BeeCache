@@ -113,3 +113,46 @@ fn invalid_expiration_preserves_entry_and_connection() {
     }
     exchange(&[&[b"EXPIRE",b"k",b"9223372036854775807"],&[b"SET",b"k",b"v",b"EX",b"1",b"PX",b"1"],&[b"TTL"],&[b"PING"]],b"",b"-ERR value is not an integer or out of range\r\n-ERR syntax error\r\n-ERR wrong number of arguments\r\n+PONG\r\n");
 }
+
+#[test]
+fn conditional_binary_set_in_both_option_orders() {
+    exchange(
+        &[
+            &[b"SET", b"\xff\0", b"missing", b"xX"],
+            &[b"SET", b"\xff\0", b"", b"nX", b"ex", b"60"],
+            &[b"SET", b"\xff\0", b"lost", b"NX"],
+            &[b"GET", b"\xff\0"],
+            &[b"PERSIST", b"\xff\0"],
+            &[b"SET", b"\xff\0", b"\0\xff", b"px", b"60000", b"Xx"],
+            &[b"GET", b"\xff\0"],
+            &[b"SET", b"\xff\0", b"new", b"XX"],
+            &[b"PTTL", b"\xff\0"],
+            &[b"DEL", b"\xff\0"],
+            &[b"SET", b"\xff\0", b"last", b"EX", b"60", b"NX"],
+        ],
+        b"",
+        b"$-1\r\n+OK\r\n$-1\r\n$0\r\n\r\n:1\r\n+OK\r\n$2\r\n\0\xff\r\n+OK\r\n:-1\r\n:1\r\n+OK\r\n",
+    );
+}
+
+#[test]
+fn invalid_options_do_not_write_or_close_connection() {
+    exchange(
+        &[
+            &[b"SET", b"k", b"v", b"EX", b"60"],
+            &[b"SET", b"k", b"x", b"XX", b"NX"],
+            &[b"SET", b"k", b"x", b"NX", b"nx"],
+            &[b"SET", b"k", b"x", b"XX", b"EX", b"60", b"XX"],
+            &[b"SET", b"k", b"x", b"XX", b"PX"],
+            &[b"SET", b"k", b"x", b"XX", b"GET"],
+            &[b"SET", b"k", b"x", b"NX", b"EX", b"0"],
+            &[b"GET", b"k"],
+            &[b"PERSIST", b"k"],
+            &[b"PING"],
+        ],
+        b"",
+        b"+OK\r\n-ERR syntax error\r\n-ERR syntax error\r\n-ERR syntax error\r\n\
+          -ERR syntax error\r\n-ERR syntax error\r\n-ERR invalid expire time in 'set' command\r\n\
+          $1\r\nv\r\n:1\r\n+PONG\r\n",
+    );
+}

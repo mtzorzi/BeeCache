@@ -63,15 +63,19 @@ def request(*args):
         b"$%d\r\n" % len(arg) + arg + b"\r\n" for arg in args)
 
 
-def exchange(sock, wire, expected):
-    sock.sendall(wire)
+def receive(sock, size):
     reply = bytearray()
-    while len(reply) < len(expected):
-        chunk = sock.recv(len(expected) - len(reply))
+    while len(reply) < size:
+        chunk = sock.recv(size - len(reply))
         if not chunk:
             raise EOFError("server closed before completing the reply")
         reply.extend(chunk)
-    if reply != expected:
+    return reply
+
+
+def exchange(sock, wire, expected):
+    sock.sendall(wire)
+    if receive(sock, len(expected)) != expected:
         raise ValueError("unexpected RESP2 reply")
 
 
@@ -84,6 +88,18 @@ def smoke(endpoint):
             pipeline = b"".join(request(op, key) for op in
                                 (b"GET", b"EXISTS", b"DEL", b"GET"))
             exchange(second, pipeline, b"$2\r\n\xff\x00\r\n:1\r\n:1\r\n$-1\r\n")
+            # Both clients submit before we read either reply. Both replies are five bytes.
+            first.sendall(request(b"SET", key, b"A", b"NX", b"PX", b"60000"))
+            second.sendall(request(b"SET", key, b"B", b"EX", b"60", b"NX"))
+            replies = receive(first, 5), receive(second, 5)
+            if sorted(replies) != [b"$-1\r\n", b"+OK\r\n"]:
+                raise ValueError("expected a single NX winner")
+            winner = b"A" if replies[0] == b"+OK\r\n" else b"B"
+            exchange(second, request(b"GET", key), b"$1\r\n" + winner + b"\r\n")
+            exchange(first, request(b"SET", key, b"", b"XX"), b"+OK\r\n")
+            exchange(second, request(b"PTTL", key), b":-1\r\n")
+            exchange(second, request(b"DEL", key), b":1\r\n")
+            exchange(first, request(b"SET", key, b"x", b"XX"), b"$-1\r\n")
         exchange(first, request(b"EXISTS", key), b":0\r\n")
         exchange(first, request(b"SET", key, b"", b"PX", b"60000"), b"+OK\r\n")
         exchange(first, request(b"PERSIST", key), b":1\r\n")
@@ -134,7 +150,7 @@ def main():
         if args.mode == "bench":
             result = benchmark(endpoint, args.requests, args.warmup)
     if args.mode == "smoke":
-        print("PASS: release binary, RESP2, two clients, binary pipeline, shutdown")
+        print("PASS: release binary, RESP2, two clients, conditional SET, binary pipeline, shutdown")
         return
     result.update(
         schema=1, timestamp=datetime.now(timezone.utc).isoformat(),

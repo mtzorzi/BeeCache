@@ -18,6 +18,7 @@ use tokio::{
     sync::{Semaphore, mpsc, oneshot},
 };
 
+pub use crate::storage::SetCondition;
 use crate::storage::{DEFAULT_TICK, Shard};
 use std::time::Duration;
 
@@ -48,11 +49,16 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 enum Command {
-    Set(Bytes, Bytes, oneshot::Sender<()>),
+    Set(
+        Bytes,
+        Bytes,
+        SetCondition,
+        Option<Duration>,
+        oneshot::Sender<Option<bool>>,
+    ),
     Get(Bytes, oneshot::Sender<Option<Bytes>>),
     Del(Bytes, oneshot::Sender<bool>),
     Exists(Bytes, oneshot::Sender<bool>),
-    SetExpiring(Bytes, Bytes, Duration, oneshot::Sender<Option<()>>),
     ChangeTtl(Bytes, Option<Duration>, oneshot::Sender<Option<bool>>),
     Ttl(Bytes, bool, oneshot::Sender<i64>),
     Launch(Box<dyn FnOnce(Rc<RefCell<Shard>>) + Send>),
@@ -63,9 +69,8 @@ impl Command {
     fn execute(self, shard: &mut Shard) {
         // Losing the reply receiver never rolls back an accepted write.
         match self {
-            Self::Set(k, v, tx) => {
-                shard.set_owned(&k, v);
-                let _ = tx.send(());
+            Self::Set(k, v, condition, ttl, tx) => {
+                let _ = tx.send(shard.set_with_options(&k, v, condition, ttl));
             }
             Self::Get(k, tx) => {
                 let _ = tx.send(shard.get(&k).cloned());
@@ -75,9 +80,6 @@ impl Command {
             }
             Self::Exists(k, tx) => {
                 let _ = tx.send(shard.exists(&k));
-            }
-            Self::SetExpiring(k, v, ttl, tx) => {
-                let _ = tx.send(shard.set_expiring(&k, v, ttl));
             }
             Self::ChangeTtl(k, ttl, tx) => {
                 let _ = tx.send(shard.change_ttl(&k, ttl));
@@ -177,13 +179,30 @@ impl Client {
 
     /// Transfers the value unchanged. Detach small slices of large buffers first.
     pub async fn set(&self, key: Bytes, value: Bytes) -> Result<(), Error> {
-        self.request(key, |k, tx| Command::Set(k, value, tx)).await
+        self.set_with_options(key, value, SetCondition::Always, None)
+            .await
+            .map(|_| ())
     }
+
     pub async fn set_expiring(&self, key: Bytes, value: Bytes, ttl: Duration) -> Result<(), Error> {
-        self.request(key, |k, tx| Command::SetExpiring(k, value, ttl, tx))
+        self.set_with_options(key, value, SetCondition::Always, Some(ttl))
+            .await
+            .map(|_| ())
+    }
+
+    /// Returns false on a condition miss. A successful write replaces any old TTL.
+    pub async fn set_with_options(
+        &self,
+        key: Bytes,
+        value: Bytes,
+        condition: SetCondition,
+        ttl: Option<Duration>,
+    ) -> Result<bool, Error> {
+        self.request(key, |k, tx| Command::Set(k, value, condition, ttl, tx))
             .await?
             .ok_or(Error::InvalidExpiration)
     }
+
     /// None persists a key. Zero deletes it immediately.
     pub async fn change_ttl(&self, key: Bytes, ttl: Option<Duration>) -> Result<bool, Error> {
         self.request(key, |k, tx| Command::ChangeTtl(k, ttl, tx))

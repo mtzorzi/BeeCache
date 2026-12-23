@@ -30,9 +30,15 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
   - Use a monotonic clock. Treat expired keys as absent on access, even before memory is reclaimed.
   - Advance a timing wheel per shard and reclaim expired entries in bounded batches.
   - Test deadline boundaries, immediate and simultaneous expirations, removal, overwrite and TTL changes. Stale events must never delete a replacement or an extended key.
-- [ ] Support conditional SET options NX and XX.
-- [ ] Memory accounting, per-shard budgets, SIEVE, exact per-shard LRU and noeviction.
-- [ ] Pipelining; multi-key commands only after cross-shard semantics are specified and tested.
+- [x] Task 008.01 — [Agentic Security & Quality Gates](docs/plans/008.01-security-gates.md).
+- [x] Task 008.02 — [Containerized Development Environment](docs/plans/008.02-dev-container.md).
+- [x] Task 008.03 — [Container Supply Chain Security](docs/plans/008.03-container-security.md).
+- [ ] Task 009 — [Conditional SET](docs/plans/009-conditional-set.md) with NX and XX, including EX/PX.
+- [ ] Task 010 — Memory Accounting. Track per-shard usage.
+- [ ] Task 011 — Memory Budgets and Noeviction. Enforce per-shard budgets.
+- [ ] Task 012 — SIEVE Eviction.
+- [ ] Task 013 — Exact LRU Eviction per shard.
+- [ ] Task 014 — Pipelining and multi-key operations. Specify and test cross-shard semantics before enabling multi-key commands.
 - [ ] Resource-aware startup and connection admission with bounded buffers and queues.
 
 ## M3 — Operational V0.1

@@ -1,5 +1,5 @@
 //! Loopback TCP transport. The protocol handler runs on the owning worker.
-use super::{Client, Command, Engine, Error, Shard};
+use super::{Client, Command, Engine, Error, SetCondition, Shard};
 use bytes::Bytes;
 use std::time::Duration;
 use std::{
@@ -31,28 +31,42 @@ impl Session {
     }
 
     pub async fn set(&mut self, key: Bytes, value: Bytes) -> Result<(), Error> {
-        if self.local(&key)? {
-            self.shard.borrow_mut().set_owned(&key, value);
-            Ok(())
-        } else {
-            self.client.set(key, value).await
-        }
+        self.set_with_options(key, value, SetCondition::Always, None)
+            .await
+            .map(|_| ())
     }
+
     pub async fn set_expiring(
         &mut self,
         key: Bytes,
         value: Bytes,
         ttl: Duration,
     ) -> Result<(), Error> {
+        self.set_with_options(key, value, SetCondition::Always, Some(ttl))
+            .await
+            .map(|_| ())
+    }
+
+    /// Returns false on a condition miss. A successful write replaces any old TTL.
+    pub async fn set_with_options(
+        &mut self,
+        key: Bytes,
+        value: Bytes,
+        condition: SetCondition,
+        ttl: Option<Duration>,
+    ) -> Result<bool, Error> {
         if self.local(&key)? {
             self.shard
                 .borrow_mut()
-                .set_expiring(&key, value, ttl)
+                .set_with_options(&key, value, condition, ttl)
                 .ok_or(Error::InvalidExpiration)
         } else {
-            self.client.set_expiring(key, value, ttl).await
+            self.client
+                .set_with_options(key, value, condition, ttl)
+                .await
         }
     }
+
     pub async fn change_ttl(&mut self, key: Bytes, ttl: Option<Duration>) -> Result<bool, Error> {
         if self.local(&key)? {
             self.shard

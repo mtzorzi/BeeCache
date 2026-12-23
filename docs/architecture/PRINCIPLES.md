@@ -10,6 +10,7 @@ A passing check covers a specific failure mode. Review the last column independe
 | Bound admission and preserve shutdown (005, 008) | A waiting producer prevents the last receive | `cargo test --locked shutdown_drains_accepted_commands_and_rejects_waiters` | Who releases capacity if the caller disappears? |
 | Preserve binary identity (002, 004) | Empty values become null or payload CRLF splits a frame | `cargo test --locked resp2::tests` | Can a small stored slice retain an entire receive buffer? |
 | Preserve command order and scope (002, 008) | A failed multi-key DEL mutates its first key | `cargo test --locked --bin beecache` | Can a later command run before a remote write completes? |
+| Keep conditional writes atomic (002, 003, 006) | Two NX writers both succeed | `cargo test --locked exactly_one_concurrent_nx_wins` | Can another write run between the condition and the update? |
 | Separate logical expiry from physical cleanup (006) | A stale event deletes a renewed value | `cargo test --locked expiration_tests` | Do expired keys appear absent before the next tick? |
 | Bound exposure (010) | A configuration opens the listener on all interfaces | `cargo test --locked tcp_loopback_only_and_bind_errors` | Do error paths disclose keys, values or credentials? |
 | Keep the build open and safe (000, 003) | A new dependency changes licenses or enables another runtime | `./scripts/check-local.sh` | Were sources, notices and resolved features reviewed? |
