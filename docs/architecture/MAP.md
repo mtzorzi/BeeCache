@@ -51,6 +51,15 @@ flowchart TD
    an empty value as a zero-length bulk string. A framing failure ends the
    connection. A valid frame with a command error permits another command.
 
+## Conditional writes
+
+[Dispatch](../../src/server.rs) validates the complete SET option list.
+[Session](../../src/engine/tcp.rs) calls the local shard directly or sends
+one [Set command](../../src/engine.rs) to the owner. The
+[shard](../../src/storage.rs) samples monotonic time once for both the
+condition and the new deadline. No await separates the entry check from
+replacement. A miss leaves the entry and its timing wheel event unchanged.
+
 ## Expiration
 
 The owner computes relative deadlines at execution. Both Session and Client

@@ -23,6 +23,25 @@ PTTL and PERSIST. Key commands operate on one key. Use synthetic data for
 local development. Authentication, persistence and storage memory limits
 are still pending.
 
+### Conditional SET
+
+`SET key value [NX | XX] [EX seconds | PX milliseconds]` accepts either
+option group first. Option names are case-insensitive. Repeated, conflicting
+and unsupported options are rejected before writing.
+
+- NX writes only when the key is absent. XX requires a live key.
+- An expired key counts as absent even before physical cleanup.
+- Success returns `+OK` and replaces the previous deadline, clearing it
+  when no expiration is supplied. A failed condition returns a RESP2 null
+  bulk string (`$-1`) and preserves both value and deadline.
+- The owner tests and writes in one operation. Rust callers can use
+  `Client::set_with_options` with `SetCondition::IfAbsent` or
+  `SetCondition::IfPresent`. A condition miss returns `Ok(false)`.
+
+For example, on a fresh key, `SET job pending NX EX 60` succeeds once.
+A second NX fails while the key is live. `SET job done XX` replaces a
+live value and removes its deadline. See [Task 009](docs/plans/009-conditional-set.md).
+
 ### Expiration
 
 - SET key value EX seconds or PX milliseconds requires a positive integer.
@@ -32,7 +51,7 @@ are still pending.
 - TTL and PTTL return remaining seconds and milliseconds respectively, -1 for
   a persistent entry and -2 for an absent or expired key.
 - PERSIST removes an existing deadline and returns 1 if it changed the entry.
-  Conditional SET and EXPIRE options are outside this subset.
+  Conditional EXPIRE options are outside this subset.
 
 Deadlines use monotonic time. BEECACHE_TICK_MS controls physical cleanup
 (1 to 60000 milliseconds, default 10). Expired keys are invisible even while

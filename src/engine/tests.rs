@@ -190,6 +190,27 @@ fn tcp_loopback_only_and_bind_errors() {
     });
 }
 
+async fn check_conditional_set(session: &mut tcp::Session, key: &Bytes) {
+    assert!(
+        !session
+            .set_with_options(key.clone(), Bytes::new(), SetCondition::IfAbsent, None)
+            .await
+            .unwrap()
+    );
+    let stored = session.get(key.clone()).await.unwrap().unwrap();
+    assert!(
+        session
+            .set_with_options(
+                key.clone(),
+                stored,
+                SetCondition::IfPresent,
+                Some(Duration::from_secs(60))
+            )
+            .await
+            .unwrap()
+    );
+}
+
 #[test]
 fn tcp_local_path_bypasses_saturated_queue() {
     run(async {
@@ -203,11 +224,7 @@ fn tcp_local_path_bypasses_saturated_queue() {
                     .set(key.clone(), Bytes::from(vec![value]))
                     .await
                     .unwrap();
-                let stored = session.get(key.clone()).await.unwrap().unwrap();
-                session
-                    .set_expiring(key.clone(), stored, Duration::from_secs(60))
-                    .await
-                    .unwrap();
+                check_conditional_set(&mut session, &key).await;
                 assert!((1..=60000).contains(&session.ttl(key.clone(), true).await.unwrap()));
                 assert!(session.change_ttl(key.clone(), None).await.unwrap());
                 assert_eq!(session.ttl(key.clone(), false).await.unwrap(), -1);
@@ -255,11 +272,7 @@ fn tcp_round_robin_remote_operations_and_idle_shutdown() {
                         .set(key.clone(), Bytes::copy_from_slice(&input))
                         .await
                         .unwrap();
-                    let stored = session.get(key.clone()).await.unwrap().unwrap();
-                    session
-                        .set_expiring(key.clone(), stored, Duration::from_secs(60))
-                        .await
-                        .unwrap();
+                    check_conditional_set(&mut session, &key).await;
                     assert!((1..=60000).contains(&session.ttl(key.clone(), true).await.unwrap()));
                     assert!(session.change_ttl(key.clone(), None).await.unwrap());
                     assert_eq!(session.ttl(key.clone(), false).await.unwrap(), -1);
@@ -387,7 +400,12 @@ fn measure_reclamation_lag() {
                                 let ttl = Duration::from_millis(ttl);
                                 let due = std::time::Instant::now() + ttl;
                                 s.borrow_mut()
-                                    .set_expiring(b"k", Bytes::new(), ttl)
+                                    .set_with_options(
+                                        b"k",
+                                        Bytes::new(),
+                                        SetCondition::Always,
+                                        Some(ttl),
+                                    )
                                     .unwrap();
                                 tokio::time::sleep(ttl).await;
                                 while !s.borrow().is_empty() {
@@ -414,4 +432,40 @@ fn measure_reclamation_lag() {
                 worker.await.unwrap();
             }
         }));
+}
+
+#[test]
+fn exactly_one_concurrent_nx_wins() {
+    run(async {
+        for workers in [1, 4] {
+            let engine = Engine::start(workers, 1).unwrap();
+            let barrier = Arc::new(tokio::sync::Barrier::new(32));
+            let mut jobs = JoinSet::new();
+            for id in 0..32u8 {
+                let client = engine.client();
+                let barrier = barrier.clone();
+                jobs.spawn(async move {
+                    let value = Bytes::from(vec![id]);
+                    barrier.wait().await;
+                    client
+                        .set_with_options(Bytes::new(), value.clone(), SetCondition::IfAbsent, None)
+                        .await
+                        .unwrap()
+                        .then_some(value)
+                });
+            }
+            let mut winners = Vec::new();
+            while let Some(result) = jobs.join_next().await {
+                if let Some(value) = result.unwrap() {
+                    winners.push(value);
+                }
+            }
+            assert_eq!(winners.len(), 1);
+            assert_eq!(
+                engine.client().get(Bytes::new()).await.unwrap(),
+                winners.pop()
+            );
+            engine.shutdown().await.unwrap();
+        }
+    });
 }

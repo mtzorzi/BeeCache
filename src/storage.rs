@@ -9,6 +9,14 @@ use wheel::Wheel;
 pub const DEFAULT_TICK: Duration = Duration::from_millis(10);
 pub(crate) const BATCH: usize = 128;
 
+/// SET tests logical existence on the owner, including lazy expiration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetCondition {
+    Always,
+    IfAbsent,
+    IfPresent,
+}
+
 struct Entry {
     value: Bytes,
     deadline: Option<Instant>,
@@ -45,28 +53,52 @@ impl Shard {
     }
 
     pub fn set(&mut self, key: &[u8], value: &[u8]) {
-        self.set_owned(key, Bytes::copy_from_slice(value));
+        let _ = self.set_with_options(
+            key,
+            Bytes::copy_from_slice(value),
+            SetCondition::Always,
+            None,
+        );
     }
 
-    pub(crate) fn set_owned(&mut self, key: &[u8], value: Bytes) {
-        self.insert(key, value, None);
-    }
-
-    fn insert(&mut self, key: &[u8], value: Bytes, deadline: Option<Instant>) {
+    /// None means invalid expiration. Some(false) leaves the entry and wheel intact.
+    pub fn set_with_options(
+        &mut self,
+        key: &[u8],
+        value: Bytes,
+        condition: SetCondition,
+        ttl: Option<Duration>,
+    ) -> Option<bool> {
+        let now = Instant::now();
+        let deadline = match ttl {
+            Some(Duration::ZERO) => return None,
+            Some(t) => Some(now.checked_add(t)?),
+            None => None,
+        };
         let item = Entry { value, deadline };
         match self.entries.entry_ref(key) {
             EntryRef::Occupied(mut entry) => {
+                let live = entry.get().live(now);
+                if (condition == SetCondition::IfAbsent && live)
+                    || (condition == SetCondition::IfPresent && !live)
+                {
+                    return Some(false);
+                }
                 if let Some(old) = entry.insert(item).deadline {
                     self.wheel.cancel(old, key);
                 }
             }
             EntryRef::Vacant(entry) => {
+                if condition == SetCondition::IfPresent {
+                    return Some(false);
+                }
                 entry.insert_with_key(Box::from(key), item);
             }
         }
         if let Some(at) = deadline {
             self.wheel.schedule(at, key);
         }
+        Some(true)
     }
 
     pub fn get(&self, key: &[u8]) -> Option<&Bytes> {
@@ -87,15 +119,6 @@ impl Shard {
             self.wheel.cancel(at, key);
         }
         live
-    }
-
-    pub(crate) fn set_expiring(&mut self, key: &[u8], value: Bytes, ttl: Duration) -> Option<()> {
-        if ttl.is_zero() {
-            return None;
-        }
-        let at = Instant::now().checked_add(ttl)?;
-        self.insert(key, value, Some(at));
-        Some(())
     }
 
     pub(crate) fn change_ttl(&mut self, key: &[u8], ttl: Option<Duration>) -> Option<bool> {
@@ -249,12 +272,70 @@ mod expiration_tests {
     }
 
     #[test]
+    fn conditional_write_observes_deadline_before_cleanup() {
+        use SetCondition::{IfAbsent, IfPresent};
+        paused(async {
+            let mut s = Shard::new();
+            let key = b"k";
+            let old = Bytes::from_static(b"old");
+            let new = Bytes::from_static(b"new");
+            let ttl = Some(Duration::from_millis(100));
+            assert_eq!(
+                s.set_with_options(key, old.clone(), IfPresent, ttl),
+                Some(false)
+            );
+            assert!(s.is_empty());
+            assert_eq!(s.wheel.len(), 0);
+            assert_eq!(
+                s.set_with_options(key, old.clone(), IfAbsent, ttl),
+                Some(true)
+            );
+            advance(Duration::from_millis(99)).await;
+            assert_eq!(
+                s.set_with_options(key, new.clone(), IfAbsent, ttl),
+                Some(false)
+            );
+            assert_eq!(s.get(key), Some(&old));
+            assert_eq!(s.ttl(key, true), 1);
+            assert_eq!(s.wheel.len(), 1);
+            advance(Duration::from_millis(1)).await;
+            assert_eq!(s.len(), 1);
+            assert_eq!(
+                s.set_with_options(key, new.clone(), IfPresent, ttl),
+                Some(false)
+            );
+            assert_eq!(
+                s.set_with_options(key, new.clone(), IfAbsent, ttl),
+                Some(true)
+            );
+            assert_eq!(s.wheel.len(), 1);
+            s.reclaim();
+            assert_eq!(s.get(key), Some(&new));
+            assert_eq!(s.ttl(key, true), 100);
+            assert_eq!(
+                s.set_with_options(key, old.clone(), IfPresent, None),
+                Some(true)
+            );
+            assert_eq!(s.wheel.len(), 0);
+            advance(Duration::from_millis(100)).await;
+            s.reclaim();
+            assert_eq!(s.get(key), Some(&old));
+            assert_eq!(s.ttl(key, true), -1);
+        });
+    }
+
+    #[test]
     fn deadline_boundary_is_independent_of_cleanup() {
         paused(async {
             let mut s = Shard::new();
             for key in [b"a", b"b"] {
-                s.set_expiring(key, Bytes::new(), Duration::from_millis(1500))
-                    .unwrap();
+                s.set_with_options(
+                    key,
+                    Bytes::new(),
+                    SetCondition::Always,
+                    Some(Duration::from_millis(1500)),
+                )
+                .unwrap();
             }
             assert_eq!(s.ttl(b"a", false), 2);
             assert_eq!(s.ttl(b"a", true), 1500);
@@ -286,7 +367,8 @@ mod expiration_tests {
             let mut s = Shard::new();
             let short = Duration::from_millis(10);
             for k in [b"a", b"b", b"c", b"d"] {
-                s.set_expiring(k, Bytes::new(), short).unwrap();
+                s.set_with_options(k, Bytes::new(), SetCondition::Always, Some(short))
+                    .unwrap();
             }
             for t in 11..=1000 {
                 assert_eq!(
@@ -317,11 +399,21 @@ mod expiration_tests {
         paused(async {
             let mut s = Shard::with_tick(Duration::from_millis(1));
             for n in 0..BATCH + 5 {
-                s.set_expiring(&n.to_le_bytes(), Bytes::new(), Duration::from_millis(1))
-                    .unwrap();
-            }
-            s.set_expiring(b"long", Bytes::new(), Duration::from_millis(513))
+                s.set_with_options(
+                    &n.to_le_bytes(),
+                    Bytes::new(),
+                    SetCondition::Always,
+                    Some(Duration::from_millis(1)),
+                )
                 .unwrap();
+            }
+            s.set_with_options(
+                b"long",
+                Bytes::new(),
+                SetCondition::Always,
+                Some(Duration::from_millis(513)),
+            )
+            .unwrap();
             advance(Duration::from_millis(1)).await;
             assert_eq!(s.reclaim(), BATCH);
             advance(Duration::from_millis(1)).await;

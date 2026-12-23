@@ -1,6 +1,6 @@
 //! Sequential RESP2 dispatch keeps effects and replies in connection order.
 use beecache::{
-    engine::{Error, tcp::Session},
+    engine::{Error, SetCondition, tcp::Session},
     resp2::{Decoder, Reply},
 };
 use bytes::{Bytes, BytesMut};
@@ -76,6 +76,33 @@ fn duration(raw: &[u8], seconds: bool) -> Option<Duration> {
     Some(Duration::from_millis(ms.max(0) as u64))
 }
 
+fn set_options(options: &[Bytes]) -> Result<(SetCondition, Option<Duration>), &'static str> {
+    const SYNTAX: &str = "ERR syntax error";
+    let mut condition = SetCondition::Always;
+    let mut ttl = None;
+    let mut args = options.iter();
+    while let Some(arg) = args.next() {
+        if arg.eq_ignore_ascii_case(b"NX") && condition == SetCondition::Always {
+            condition = SetCondition::IfAbsent;
+        } else if arg.eq_ignore_ascii_case(b"XX") && condition == SetCondition::Always {
+            condition = SetCondition::IfPresent;
+        } else if ttl.is_none()
+            && (arg.eq_ignore_ascii_case(b"EX") || arg.eq_ignore_ascii_case(b"PX"))
+        {
+            let raw = args.next().ok_or(SYNTAX)?;
+            let duration = duration(raw, arg.eq_ignore_ascii_case(b"EX"))
+                .ok_or("ERR value is not an integer or out of range")?;
+            if duration.is_zero() {
+                return Err("ERR invalid expire time in 'set' command");
+            }
+            ttl = Some(duration);
+        } else {
+            return Err(SYNTAX);
+        }
+    }
+    Ok((condition, ttl))
+}
+
 async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> Result<(), Error> {
     let Some((name, params)) = args.split_first() else {
         return Ok(());
@@ -89,27 +116,22 @@ async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> R
             _ => arity,
         }
     } else if name.eq_ignore_ascii_case(b"SET") {
-        match params {
-            [key, data] => {
-                session.set(key.clone(), data.clone()).await?;
-                Reply::Simple("OK")
-            }
-            [key, data, unit, raw]
-                if unit.eq_ignore_ascii_case(b"EX") || unit.eq_ignore_ascii_case(b"PX") =>
-            {
-                match duration(raw, unit.eq_ignore_ascii_case(b"EX")) {
-                    None => Reply::Error("ERR value is not an integer or out of range"),
-                    Some(Duration::ZERO) => {
-                        Reply::Error("ERR invalid expire time in 'set' command")
-                    }
-                    Some(ttl) => {
-                        session.set_expiring(key.clone(), data.clone(), ttl).await?;
+        if let [key, data, options @ ..] = params {
+            match set_options(options) {
+                Err(message) => Reply::Error(message),
+                Ok((condition, ttl)) => {
+                    if session
+                        .set_with_options(key.clone(), data.clone(), condition, ttl)
+                        .await?
+                    {
                         Reply::Simple("OK")
+                    } else {
+                        Reply::Bulk(None)
                     }
                 }
             }
-            [_, _, ..] => Reply::Error("ERR syntax error"),
-            _ => arity,
+        } else {
+            arity
         }
     } else if name.eq_ignore_ascii_case(b"EXPIRE") {
         if let [key, raw] = params {
