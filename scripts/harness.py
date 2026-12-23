@@ -23,11 +23,12 @@ def output(*args):
 
 
 def build():
-    messages = output("cargo", "build", "--locked", "--release", "--bin", "beecache",
+    messages = output("cargo", "build", "--locked", "--release", "--workspace",
                       "--message-format=json-render-diagnostics")
     for line in messages.splitlines():
         artifact = json.loads(line)
-        if artifact.get("executable") and artifact["target"]["name"] == "beecache":
+        if (artifact.get("executable") and artifact["target"]["name"] == "beecache"
+                and "bin" in artifact["target"]["kind"]):
             return Path(artifact["executable"])
     raise RuntimeError("Cargo did not report the server executable")
 

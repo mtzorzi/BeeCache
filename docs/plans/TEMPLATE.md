@@ -16,6 +16,8 @@ failure mode and rollback. Record changes to the plan with their reasons.
 
 - [ ] Describe an observable result and the command or review that proves it.
 - [ ] Exercise a failure or cancellation path.
+- [ ] Run `./scripts/check-local.sh`, resolve failures and record a passing rerun.
+      Report tool versions, skipped checks, reasons and residual risks without secrets.
 
 ## Handoff
 

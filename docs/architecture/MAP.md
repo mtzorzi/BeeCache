@@ -29,7 +29,7 @@ flowchart TD
 | Routing and bounded admission | [Client and Router](../../src/engine.rs) | [shutdown tests](../../src/engine/tests.rs) | 003, 008 |
 | Binary entry ownership | [Shard and tests](../../src/storage.rs) | borrowed reads, owned writes | 004 |
 | Expiration | [Shard](../../src/storage.rs), [wheel](../../src/storage/wheel.rs) | [worker timers](../../src/engine/tests.rs), [protocol](../../src/server/tests.rs) | 002, 004, 006 |
-| Engineering checks | [quality gate](../../scripts/check.sh), [licenses](../../deny.toml) | [harness](../development/HARNESS.md) | 000, 011 |
+| Engineering checks | [local gate](../../scripts/check-local.sh), [security](../../scripts/security.sh), [policy](../../deny.toml) | [harness](../development/HARNESS.md) | 000, 011 |
 
 ## Follow a GET
 

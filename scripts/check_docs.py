@@ -8,7 +8,7 @@ MAP = ROOT / "docs/architecture/MAP.md"
 
 def check(root, source_map):
     docs = [root / "AGENTS.md", root / "README.md", root / "docs/adr/README.md",
-            root / "docs/development/HARNESS.md"]
+            root / "docs/development/HARNESS.md", root / "docs/development/SECURITY.md"]
     for directory in ("architecture", "plans", "evaluations"):
         docs.extend((root / "docs" / directory).glob("*.md"))
     mapped = set()

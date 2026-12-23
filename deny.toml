@@ -1,3 +1,24 @@
+[advisories]
+version = 2
+# Known vulnerabilities are errors in schema v2. Do not ignore advisory IDs.
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
 [licenses]
-# Use the MIT option for hashbrown. Review new licenses before allowing them.
+# Require the MIT option for dual-licensed crates in the current graph.
 allow = ["GPL-3.0-only", "MIT"]
+
+[bans]
+wildcards = "deny"
+multiple-versions = "warn"
+deny = [
+    { name = "tokio", version = "<1", reason = "Do not introduce legacy Tokio runtimes alongside Tokio 1" },
+    { name = "chashmap", reason = "Avoid a concurrent storage map in the shared-nothing engine (ADR-003)" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

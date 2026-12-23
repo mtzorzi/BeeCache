@@ -12,7 +12,7 @@ A passing check covers a specific failure mode. Review the last column independe
 | Preserve command order and scope (002, 008) | A failed multi-key DEL mutates its first key | `cargo test --locked --bin beecache` | Can a later command run before a remote write completes? |
 | Separate logical expiry from physical cleanup (006) | A stale event deletes a renewed value | `cargo test --locked expiration_tests` | Do expired keys appear absent before the next tick? |
 | Bound exposure (010) | A configuration opens the listener on all interfaces | `cargo test --locked tcp_loopback_only_and_bind_errors` | Do error paths disclose keys, values or credentials? |
-| Keep the build open and safe (000, 003) | A new dependency changes licenses or enables another runtime | `cargo deny check licenses` and `./scripts/architecture.sh` | Were sources, notices and resolved features reviewed? |
+| Keep the build open and safe (000, 003) | A new dependency changes licenses or enables another runtime | `./scripts/check-local.sh` | Were sources, notices and resolved features reviewed? |
 | Match claims to evidence (011) | PING timing is presented as GET throughput | Inspect [measurement scope](../development/HARNESS.md) and [client](../../scripts/harness.py) | Did the workload reach the claimed subsystem on controlled hardware? |
 
 For a new exception, identify the affected ADR and discuss it with the maintainer.

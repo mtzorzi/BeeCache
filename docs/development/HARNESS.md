@@ -22,7 +22,7 @@ A small isolated edit can use a short explanation in chat. See
 2. Run `cargo test --workspace --locked` before changing Rust. Report baseline failures separately.
 3. Explain the design and trade-offs in Portuguese. Keep code and technical docs in English.
 4. Add a focused regression test. Iterate with e.g. `cargo test --locked resp2::tests`.
-5. Run the checks below. Review `git diff`, `git diff --cached` and new files separately.
+5. Run `./scripts/check-local.sh`, fix failures and revalidate before review. Review `git diff`, `git diff --cached` and new files separately.
 6. Hand off the revision, changed paths, commands with outcomes, skipped checks and reasons,
    outstanding risks and one learning exercise. Wait for explicit approval before committing or pushing.
 
@@ -38,7 +38,8 @@ A small isolated edit can use a short explanation in chat. See
    Run the local gates. Stage only relevant paths. Obtain approval before
    committing and pushing unless already authorized for the change.
 3. Confirm the current branch is the intended task branch, never main or
-   detached HEAD. Push it with upstream tracking. Check for an open PR from
+   detached HEAD. Run `./scripts/check-local.sh` against the final commit and
+   publish only after it passes. Push it with upstream tracking. Check for an open PR from
    that branch to main before creating one. Reuse it if present. Otherwise
    create a ready-for-review PR using the [template](../../.github/pull_request_template.md).
    Include actual checks and outstanding risks. If GitHub is unavailable,
@@ -56,14 +57,16 @@ A small isolated edit can use a short explanation in chat. See
 
 ## Local gates
 
-Use Git, Bash, a Rust toolchain supporting the workspace and lockfile, rustfmt,
-Clippy, cargo-deny and Python 3.10+ with the standard library. The first Cargo
-build may fetch crates. The harness requires no Redis installation or cloud service.
-
-Run `./scripts/check.sh`. The script stops on the first failed gate. It checks harness links and Rust source map coverage,
-formatting, Clippy, workspace tests, release build, licenses, the binary smoke
-test and Git whitespace for tracked staged and unstaged changes. License policy
-checks complement manual review of new dependencies and notices.
+Install the [pinned security tools](SECURITY.md). Run
+[`./scripts/check-local.sh`](../../scripts/check-local.sh) before human review
+and before publishing. It runs [security](../../scripts/security.sh) first,
+then the shared documentation, formatting, architecture, Clippy, workspace
+tests, release build, binary smoke and Git whitespace checks. The release
+build supplies the smoke binary. The local cargo-deny invocation checks
+licenses once alongside advisories, bans and sources. CI still runs the
+license check independently. A missing tool or incomplete check is a failure.
+Fix the cause and rerun the full gate. Record sanitized evidence and limitations.
+For changes to these controls run [the synthetic suite](../../scripts/test_security.py).
 
 Run `python3 scripts/harness.py smoke` to test the release executable alone.
 Cargo reports the executable path, including custom target directories. Each run
@@ -142,13 +145,13 @@ rt-multi-thread feature in the resolved normal dependency tree. Run
 These checks cover the current target and selected features. Review worker
 ownership, queue bounds, data retention, cancellation and ordering manually
 with the tests linked above. Feature selection alone cannot prove runtime
-behavior. Run `./scripts/check.sh` for the complete local gate.
+behavior. Run `./scripts/check-local.sh` for the complete local gate.
 
 ## GitHub Actions and main protection
 
 [BeeCache CI](../../.github/workflows/ci.yml) runs on pull requests targeting
 main, pushes to main and manual dispatch. The **BeeCache quality** job runs
-the same `./scripts/check.sh` used locally. On PRs it also checks whitespace
+the shared `./scripts/check.sh` entry point without local security mode. On PRs it also checks whitespace
 in the proposed merge against its first parent. The runner uses a read-only
 repository token, stable Rust and a checksum-verified cargo-deny binary.
 Update the cargo-deny version, download path and checksum together.
@@ -162,3 +165,17 @@ feedback remain part of the review workflow. Neither is a status check.
 Keep the job name stable. To rename it, first run the new job alongside the old
 one, update branch protection after a successful run, then retire the old job.
 Keep the workflow available to documentation-only PRs as well.
+
+## Pipeline direction
+
+- **Local-first.** Agents run complete security and quality gates and resolve
+  failures before asking for review or publishing.
+- **CI-minimal.** The future pipeline will independently verify essential
+  integration properties. The current GitHub Actions workflow stays in place.
+- **Human-in-the-loop.** A maintainer must authorize merge. Green checks and
+  agent feedback provide evidence and carry no merge authority.
+- **Release-authoritative.** Official release artifacts will be built and
+  published by CI. Local builds support development and validation only.
+
+Migration to CI-minimal and release controls are separate future tasks. This
+change adds no release jobs, signing, SBOM generation or artifact publication.
