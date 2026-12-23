@@ -3,7 +3,10 @@ name: beecache-review
 description: Review BeeCache Rust changes against accepted ADRs, focusing on shard ownership, bounded queues, shutdown, RESP2 semantics and regression evidence.
 ---
 
-Use the requested Git range or the working changes, including new files.
+For a PR, verify its base and current head commit, then review the merge-base
+diff through that head. Separate findings on prior revisions from current
+issues. For a local review use the requested range or working changes,
+including new files.
 Read the relevant ADRs from the source map in docs/development/HARNESS.md.
 In a review-only request report issues without editing the implementation.
 

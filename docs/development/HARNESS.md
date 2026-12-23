@@ -26,6 +26,34 @@ A small isolated edit can use a short explanation in chat. See
 6. Hand off the revision, changed paths, commands with outcomes, skipped checks and reasons,
    outstanding risks and one learning exercise. Wait for explicit approval before committing or pushing.
 
+## Branch and review workflow
+
+1. Inspect Git status and existing PRs. For a new task fetch origin/main and
+   branch from that ref, for example `git switch --no-track -c feat/009-topic origin/main`.
+   Replace the example with the actual task ID and topic. Use fix, docs or
+   chore for other changes. If unrelated work is present, preserve it in
+   place and use a separate worktree. Never reset or stash it automatically.
+2. For follow-ups, check out the existing task branch and verify the PR base.
+   Review `git diff origin/main...HEAD` plus staged, unstaged and untracked files.
+   Run the local gates. Stage only relevant paths. Obtain approval before
+   committing and pushing unless already authorized for the change.
+3. Confirm the current branch is the intended task branch, never main or
+   detached HEAD. Push it with upstream tracking. Check for an open PR from
+   that branch to main before creating one. Reuse it if present. Otherwise
+   create a ready-for-review PR using the [template](../../.github/pull_request_template.md).
+   Include actual checks and outstanding risks. If GitHub is unavailable,
+   keep the branch and report what remains unpublished.
+4. Check for a Codex review already running or complete on the latest head.
+   If absent, request it once in a PR comment with `@codex review`. Follow
+   the [Codex GitHub guide](https://developers.openai.com/codex/integrations/github/).
+   A posted comment alone means requested. Report pending or unavailable
+   integration accurately. Use the local review skill for a supplementary
+   review if needed and label its origin.
+5. Verify findings against the diff. For authorized fixes update the same PR,
+   rerun affected tests and check review coverage for the new head. Report
+   unresolved findings to the maintainer. Never infer merge approval from
+   a passing gate, an agent response or authorization to push a branch.
+
 ## Local gates
 
 Use Git, Bash, a Rust toolchain supporting the workspace and lockfile, rustfmt,
