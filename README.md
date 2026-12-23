@@ -44,6 +44,8 @@ to let the OS choose a free port and read it from the startup line.
 
 ## Development commands
 
+Use the [development container](docs/development/LOCAL_ENVIRONMENT.md) with Podman or Docker Engine. Run `./scripts/dev.sh build` once, then `./scripts/dev.sh check` for the complete local gate. Native development remains supported.
+
 - `./scripts/context.sh` summarizes local changes and open milestones.
 - `./scripts/check-local.sh` is required before review and publication. See [security setup](docs/development/SECURITY.md).
 - `./scripts/security.sh` runs just the local secret and dependency checks.
