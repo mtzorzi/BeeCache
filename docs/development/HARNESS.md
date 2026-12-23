@@ -51,6 +51,14 @@ A small isolated edit can use a short explanation in chat. See
    A posted comment alone means requested. Report pending or unavailable
    integration accurately. Use the local review skill for a supplementary
    review if needed and label its origin.
+   For security or infrastructure changes (including dependency policy,
+   scanners, containers, CI, release tooling and permissions), also check
+   the separate security review for this head. If absent, post exactly
+   `@codex security review` in a separate comment once. Check existing
+   requests first. Record each review type, SHA, status and findings
+   separately. A code review does not cover a missing security review.
+   Report unavailable or pending reviews to the maintainer before merge.
+   After new commits reassess coverage and request only missing reviews.
 5. Verify findings against the diff. For authorized fixes update the same PR,
    rerun affected tests and check review coverage for the new head. Report
    unresolved findings to the maintainer. Never infer merge approval from
@@ -58,7 +66,12 @@ A small isolated edit can use a short explanation in chat. See
 
 ## Local gates
 
-Use `./scripts/dev.sh build` then `./scripts/dev.sh check` to run the same gate
+For container infrastructure changes run the [image gate](SECURITY.md#development-image-gate)
+on the host before review and on the final commit before publication.
+Record the image ID, database timestamp, findings and residual risk.
+The scanner stays outside the development container.
+
+Use `./scripts/dev.sh build` then `./scripts/dev.sh check` to run the full workspace gate
 in Linux. Keep editing, fetching and publishing on the host. For native Linux
 or WSL, install the [pinned security tools](SECURITY.md). Run
 [`./scripts/check-local.sh`](../../scripts/check-local.sh) before human review

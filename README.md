@@ -44,6 +44,8 @@ to let the OS choose a free port and read it from the startup line.
 
 ## Development commands
 
+For container changes run `./scripts/dev.sh scan` on the host. See the [image gate and digest updates](docs/development/SECURITY.md#development-image-gate).
+
 Use the [development container](docs/development/LOCAL_ENVIRONMENT.md) with Podman or Docker Engine. Run `./scripts/dev.sh build` once, then `./scripts/dev.sh check` for the complete local gate. Native development remains supported.
 
 - `./scripts/context.sh` summarizes local changes and open milestones.

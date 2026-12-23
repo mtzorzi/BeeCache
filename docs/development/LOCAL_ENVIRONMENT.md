@@ -73,7 +73,11 @@ Only the Containerfile enters the build context. The official Debian-based
 Rust image is pinned by multi-architecture digest. Rustup verifies matching
 components. The [Containerfile](../../Containerfile) checks SHA-256 before
 extracting [cargo-deny](https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.22.3)
-and [Gitleaks](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1).
+and the [Gitleaks](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1) source.
+An isolated build stage verifies Go 1.27.5 and builds Gitleaks with updated
+modules. Go and its module cache stay in the builder. Rebuild after 008.02
+before running checks. For container changes use the host-side
+[image gate](SECURITY.md#development-image-gate) and record the scan result.
 For updates verify both architectures against official release assets and
 align the security gate pins. These are local development tools. The project
 remains GPL-3.0-only. Never publish this image.
