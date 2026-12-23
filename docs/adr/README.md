@@ -2,19 +2,27 @@
 
 Decision status records design approval. See the [architecture map](../architecture/MAP.md) for implemented behavior. Details called out as candidates/open questions are not silently approved.
 
-| ADR | Decision | Status |
-| --- | --- | --- |
-| [000](000-open-source.md) | Open source and licensing | Accepted |
-| [001](001-scope.md) | Vision and scope | Accepted |
-| [002](002-protocol.md) | Binary key-value and RESP | Accepted |
-| [003](003-concurrency.md) | Rust, Tokio and shared-nothing | Accepted |
-| [004](004-storage.md) | Storage engine | Accepted |
-| [005](005-autotuning.md) | Resources, memory and connection autotuning | Accepted |
-| [006](006-expiration.md) | Expiration and TTL | Accepted |
-| [007](007-eviction.md) | Eviction | Accepted |
-| [008](008-networking.md) | Networking and communication between shards | Accepted |
-| [009](009-observability.md) | Observability | Accepted |
-| [010](010-security.md) | Security | Accepted |
-| [011](011-testing.md) | Tests and benchmarks | Accepted |
-| [012](012-hybrid-storage.md) | Hybrid storage and optional persistence | Deferred |
-| [013](013-availability.md) | Replication and availability | Deferred |
+## Approved revisions
+
+The initial accepted texts are version v1 at
+[1ebea54](https://github.com/mtzorzi/BeeCache/commit/1ebea54d18825797bf60e95697f1eaf521dc94f2).
+Track each accepted ADR in Git. On an approved revision, increment its
+version here and preserve the earlier text in Git history. For a replacement
+decision, link the superseding ADR. Deferred records have no approved version.
+
+| ADR | Decision | Status | Approved version |
+| --- | --- | --- | --- |
+| [000](000-open-source.md) | Open source and licensing | Accepted | v1 |
+| [001](001-scope.md) | Vision and scope | Accepted | v1 |
+| [002](002-protocol.md) | Binary key-value and RESP | Accepted | v1 |
+| [003](003-concurrency.md) | Rust, Tokio and shared-nothing | Accepted | v1 |
+| [004](004-storage.md) | Storage engine | Accepted | v1 |
+| [005](005-autotuning.md) | Resources, memory and connection autotuning | Accepted | v1 |
+| [006](006-expiration.md) | Expiration and TTL | Accepted | v1 |
+| [007](007-eviction.md) | Eviction | Accepted | v1 |
+| [008](008-networking.md) | Networking and communication between shards | Accepted | v1 |
+| [009](009-observability.md) | Observability | Accepted | v1 |
+| [010](010-security.md) | Security | Accepted | v1 |
+| [011](011-testing.md) | Tests and benchmarks | Accepted | v1 |
+| [012](012-hybrid-storage.md) | Hybrid storage and optional persistence | Deferred | — |
+| [013](013-availability.md) | Replication and availability | Deferred | — |
