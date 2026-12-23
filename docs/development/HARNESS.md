@@ -61,7 +61,9 @@ client work, scheduling and loopback I/O. A dirty flag cannot reconstruct local
 changes. Keep the exact source diff with private experiment notes when necessary.
 
 PING bypasses storage. This rehearsal checks the measurement path only. Avoid
-performance thresholds in the quality gate. For Task 008 follow ADR-011 with
+performance thresholds in the quality gate. The [roadmap](../../ROADMAP.md) schedules comparative
+benchmarks and dedicated optimization immediately before V0.1. For those
+benchmarks, follow [ADR-011](../adr/011-testing.md) with
 controlled Linux hardware, resource limits, multiple workers, repeatable datasets,
 GET/SET mixes, independent load generation and repeated trials. Track CPU and
 RSS alongside latency. WSL runs are preliminary.

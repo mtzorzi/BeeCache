@@ -26,6 +26,10 @@ Run `cargo run --locked --release` and try `redis-cli -2 PING` in another
 terminal. Stop with Ctrl+C. The default port is 6379. Set `BEECACHE_PORT=0`
 to let the OS choose a free port and read it from the startup line.
 
+Task 007 and the Engineering Harness subtasks 007.1–007.3 are complete.
+Next on the [roadmap](ROADMAP.md) is **Task 008 — TTL & Expiration**
+under [ADR-006](docs/adr/006-expiration.md).
+
 ## Development commands
 
 - `./scripts/context.sh` summarizes local changes and open milestones.
