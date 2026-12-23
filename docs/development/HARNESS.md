@@ -2,7 +2,8 @@
 
 ## Start a session
 
-Use the repository root on Linux or Ubuntu WSL2. Run `./scripts/context.sh`
+Use the repository root on Linux, Ubuntu WSL2 or macOS with the
+[development container](LOCAL_ENVIRONMENT.md). Run `./scripts/context.sh`
 before editing. It summarizes Git state, recent history, local tool versions
 and open work without fetching, installing packages or starting the server.
 Read AGENTS.md, README.md, ROADMAP.md and relevant accepted decisions.
@@ -57,7 +58,9 @@ A small isolated edit can use a short explanation in chat. See
 
 ## Local gates
 
-Install the [pinned security tools](SECURITY.md). Run
+Use `./scripts/dev.sh build` then `./scripts/dev.sh check` to run the same gate
+in Linux. Keep editing, fetching and publishing on the host. For native Linux
+or WSL, install the [pinned security tools](SECURITY.md). Run
 [`./scripts/check-local.sh`](../../scripts/check-local.sh) before human review
 and before publishing. It runs [security](../../scripts/security.sh) first,
 then the shared documentation, formatting, architecture, Clippy, workspace
