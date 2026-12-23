@@ -143,3 +143,22 @@ These checks cover the current target and selected features. Review worker
 ownership, queue bounds, data retention, cancellation and ordering manually
 with the tests linked above. Feature selection alone cannot prove runtime
 behavior. Run `./scripts/check.sh` for the complete local gate.
+
+## GitHub Actions and main protection
+
+[BeeCache CI](../../.github/workflows/ci.yml) runs on pull requests targeting
+main, pushes to main and manual dispatch. The **BeeCache quality** job runs
+the same `./scripts/check.sh` used locally. On PRs it also checks whitespace
+in the proposed merge against its first parent. The runner uses a read-only
+repository token, stable Rust and a checksum-verified cargo-deny binary.
+Update the cargo-deny version, download path and checksum together.
+
+Main requires a PR, resolved conversations and a passing **BeeCache quality**
+check from GitHub Actions on an up-to-date branch. Administrators are included.
+Force pushes and deletion are disabled. The single-maintainer setup requires
+zero additional approving reviews. Maintainer authorization and checking Codex
+feedback remain part of the review workflow. Neither is a status check.
+
+Keep the job name stable. To rename it, first run the new job alongside the old
+one, update branch protection after a successful run, then retire the old job.
+Keep the workflow available to documentation-only PRs as well.
