@@ -7,7 +7,7 @@ The order below is a proposed implementation sequence for approved architecture,
 - [ ] Review and approve the foundation documentation.
 - [ ] Confirm repository name, license notices, WSL2 tooling and local GitHub authentication.
 - [ ] Create and review the initial documentation commit.
-- [ ] Establish minimal CI and dependency license policy as the Rust workspace is introduced.
+- [x] Establish GitHub Actions CI and dependency license checks.
 
 ## M1 — First end-to-end vertical slice
 

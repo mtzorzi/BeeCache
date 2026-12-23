@@ -1,0 +1,48 @@
+name: BeeCache CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beecache-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: BeeCache quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Check PR whitespace against the base
+        if: github.event_name == 'pull_request'
+        run: git diff --check HEAD^1 HEAD
+
+      - name: Prepare Rust and verify cargo-deny
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          rustc +stable -Vv
+          python3 --version
+          cd "$RUNNER_TEMP"
+          package=cargo-deny-0.22.3-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$package.tar.gz" -o deny.tar.gz
+          echo 'f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  deny.tar.gz' | sha256sum -c -
+          tar -xzf deny.tar.gz "$package/cargo-deny"
+          echo "$RUNNER_TEMP/$package" >> "$GITHUB_PATH"
+
+      - name: Run the local quality gates and release smoke test
+        run: ./scripts/check.sh
