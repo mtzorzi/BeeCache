@@ -13,7 +13,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build()?;
-    let engine = Engine::start(2, 256)?;
+    let tick = match std::env::var("BEECACHE_TICK_MS") {
+        Ok(value) => std::time::Duration::from_millis(value.parse()?),
+        Err(std::env::VarError::NotPresent) => beecache::storage::DEFAULT_TICK,
+        Err(err) => return Err(err.into()),
+    };
+    let engine = Engine::start_with_tick(2, 256, tick)?;
     runtime.block_on(async {
         let result = run(&engine, port).await;
         engine.shutdown().await?;

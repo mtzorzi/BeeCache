@@ -18,11 +18,13 @@ use tokio::{
     sync::{Semaphore, mpsc, oneshot},
 };
 
-use crate::storage::Shard;
+use crate::storage::{DEFAULT_TICK, Shard};
+use std::time::Duration;
 
 #[derive(Debug)]
 pub enum Error {
     InvalidWorkers,
+    InvalidExpiration,
     InvalidCapacity,
     Startup(io::Error),
     Closed,
@@ -33,6 +35,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidExpiration => f.write_str("invalid expiration or tick duration"),
             Self::InvalidWorkers => f.write_str("invalid worker count"),
             Self::InvalidCapacity => f.write_str("invalid queue capacity"),
             Self::Startup(e) => write!(f, "worker startup failed: {e}"),
@@ -49,6 +52,9 @@ enum Command {
     Get(Bytes, oneshot::Sender<Option<Bytes>>),
     Del(Bytes, oneshot::Sender<bool>),
     Exists(Bytes, oneshot::Sender<bool>),
+    SetExpiring(Bytes, Bytes, Duration, oneshot::Sender<Option<()>>),
+    ChangeTtl(Bytes, Option<Duration>, oneshot::Sender<Option<bool>>),
+    Ttl(Bytes, bool, oneshot::Sender<i64>),
     Launch(Box<dyn FnOnce(Rc<RefCell<Shard>>) + Send>),
     Wake,
 }
@@ -69,6 +75,15 @@ impl Command {
             }
             Self::Exists(k, tx) => {
                 let _ = tx.send(shard.exists(&k));
+            }
+            Self::SetExpiring(k, v, ttl, tx) => {
+                let _ = tx.send(shard.set_expiring(&k, v, ttl));
+            }
+            Self::ChangeTtl(k, ttl, tx) => {
+                let _ = tx.send(shard.change_ttl(&k, ttl));
+            }
+            Self::Ttl(k, ms, tx) => {
+                let _ = tx.send(shard.ttl(&k, ms));
             }
             Self::Wake | Self::Launch(_) => unreachable!("control message in storage dispatch"),
         }
@@ -164,6 +179,21 @@ impl Client {
     pub async fn set(&self, key: Bytes, value: Bytes) -> Result<(), Error> {
         self.request(key, |k, tx| Command::Set(k, value, tx)).await
     }
+    pub async fn set_expiring(&self, key: Bytes, value: Bytes, ttl: Duration) -> Result<(), Error> {
+        self.request(key, |k, tx| Command::SetExpiring(k, value, ttl, tx))
+            .await?
+            .ok_or(Error::InvalidExpiration)
+    }
+    /// None persists a key. Zero deletes it immediately.
+    pub async fn change_ttl(&self, key: Bytes, ttl: Option<Duration>) -> Result<bool, Error> {
+        self.request(key, |k, tx| Command::ChangeTtl(k, ttl, tx))
+            .await?
+            .ok_or(Error::InvalidExpiration)
+    }
+    /// Return seconds or milliseconds, -1 for persistent and -2 for absent.
+    pub async fn ttl(&self, key: Bytes, millis: bool) -> Result<i64, Error> {
+        self.request(key, |k, tx| Command::Ttl(k, millis, tx)).await
+    }
     pub async fn get(&self, key: Bytes) -> Result<Option<Bytes>, Error> {
         self.request(key, Command::Get).await
     }
@@ -175,8 +205,17 @@ impl Client {
     }
 }
 
-async fn serve(mut rx: Inbox) {
-    let shard = Rc::new(RefCell::new(Shard::new()));
+async fn serve(mut rx: Inbox, tick: Duration) {
+    let shard = Rc::new(RefCell::new(Shard::with_tick(tick)));
+    let local = shard.clone();
+    let cleanup = tokio::task::spawn_local(async move {
+        let mut timer = tokio::time::interval(tick);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            local.borrow_mut().reclaim();
+        }
+    });
     while let Some((command, slot)) = rx.recv().await {
         drop(slot);
         match command {
@@ -185,6 +224,7 @@ async fn serve(mut rx: Inbox) {
             op => op.execute(&mut shard.borrow_mut()),
         }
     }
+    cleanup.abort();
 }
 
 fn join_all(threads: Vec<JoinHandle<()>>) -> Result<(), Error> {
@@ -206,6 +246,14 @@ pub struct Engine {
 impl Engine {
     /// Synchronous startup. Call before entering the application event loop.
     pub fn start(workers: usize, capacity: usize) -> Result<Self, Error> {
+        Self::start_with_tick(workers, capacity, DEFAULT_TICK)
+    }
+
+    /// Active cleanup cadence. Logical expiration is independent of this interval.
+    pub fn start_with_tick(workers: usize, capacity: usize, tick: Duration) -> Result<Self, Error> {
+        if !(Duration::from_millis(1)..=Duration::from_secs(60)).contains(&tick) {
+            return Err(Error::InvalidExpiration);
+        }
         if workers == 0 {
             return Err(Error::InvalidWorkers);
         }
@@ -227,18 +275,22 @@ impl Engine {
             let (ready, started) = std::sync::mpsc::sync_channel(1);
             let worker = thread::Builder::new()
                 .name(format!("beecache-{id}"))
-                .spawn(
-                    move || match Builder::new_current_thread().enable_io().build() {
+                .spawn(move || {
+                    match Builder::new_current_thread()
+                        .enable_io()
+                        .enable_time()
+                        .build()
+                    {
                         Ok(runtime) => {
                             if ready.send(Ok(())).is_ok() {
-                                tokio::task::LocalSet::new().block_on(&runtime, serve(rx));
+                                tokio::task::LocalSet::new().block_on(&runtime, serve(rx, tick));
                             }
                         }
                         Err(err) => {
                             let _ = ready.send(Err(Error::Startup(err)));
                         }
-                    },
-                );
+                    }
+                });
             let status = match worker {
                 Ok(handle) => {
                     threads.push(handle);

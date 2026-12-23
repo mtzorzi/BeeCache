@@ -1,63 +1,155 @@
 //! Binary in-memory storage for a single worker.
-
-use std::hash::RandomState;
-
+mod wheel;
 use bytes::Bytes;
 use hashbrown::{HashMap, hash_map::EntryRef};
+use std::{hash::RandomState, time::Duration};
+use tokio::time::Instant;
+use wheel::Wheel;
+
+pub const DEFAULT_TICK: Duration = Duration::from_millis(10);
+pub(crate) const BATCH: usize = 128;
+
+struct Entry {
+    value: Bytes,
+    deadline: Option<Instant>,
+}
+
+impl Entry {
+    fn live(&self, now: Instant) -> bool {
+        self.deadline.is_none_or(|d| d > now)
+    }
+}
 
 /// An independent collection of binary entries with no capacity limit enforced.
-#[derive(Default)]
 pub struct Shard {
-    // Use randomized hashing for untrusted keys.
-    entries: HashMap<Box<[u8]>, Bytes, RandomState>,
+    entries: HashMap<Box<[u8]>, Entry, RandomState>,
+    wheel: Wheel,
+}
+
+impl Default for Shard {
+    fn default() -> Self {
+        Self::with_tick(DEFAULT_TICK)
+    }
 }
 
 impl Shard {
-    /// Creates an empty shard.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Inserts or replaces a value. Empty keys and values are valid.
-    ///
-    /// Copy only the supplied slices so a small entry cannot pin a receive
-    /// buffer. On replacement, keep the existing key and entry count.
+    pub(crate) fn with_tick(tick: Duration) -> Self {
+        Self {
+            entries: HashMap::with_hasher(RandomState::new()),
+            wheel: Wheel::new(tick),
+        }
+    }
+
     pub fn set(&mut self, key: &[u8], value: &[u8]) {
         self.set_owned(key, Bytes::copy_from_slice(value));
     }
 
     pub(crate) fn set_owned(&mut self, key: &[u8], value: Bytes) {
+        self.insert(key, value, None);
+    }
+
+    fn insert(&mut self, key: &[u8], value: Bytes, deadline: Option<Instant>) {
+        let item = Entry { value, deadline };
         match self.entries.entry_ref(key) {
             EntryRef::Occupied(mut entry) => {
-                entry.insert(value);
+                if let Some(old) = entry.insert(item).deadline {
+                    self.wheel.cancel(old, key);
+                }
             }
             EntryRef::Vacant(entry) => {
-                entry.insert_with_key(Box::from(key), value);
+                entry.insert_with_key(Box::from(key), item);
             }
+        }
+        if let Some(at) = deadline {
+            self.wheel.schedule(at, key);
         }
     }
 
-    /// Borrows the stored value without copying, or returns None if absent.
     pub fn get(&self, key: &[u8]) -> Option<&Bytes> {
-        self.entries.get(key)
+        let entry = self.entries.get(key)?;
+        entry.live(Instant::now()).then_some(&entry.value)
     }
 
-    /// Removes the entry and returns true only if the key was present.
-    pub fn delete(&mut self, key: &[u8]) -> bool {
-        self.entries.remove(key).is_some()
-    }
-
-    /// Returns true for any stored key, including one with an empty value.
     pub fn exists(&self, key: &[u8]) -> bool {
-        self.entries.contains_key(key)
+        self.get(key).is_some()
     }
 
-    /// Returns the number of distinct keys.
+    pub fn delete(&mut self, key: &[u8]) -> bool {
+        let Some(old) = self.entries.remove(key) else {
+            return false;
+        };
+        let live = old.live(Instant::now());
+        if let Some(at) = old.deadline {
+            self.wheel.cancel(at, key);
+        }
+        live
+    }
+
+    pub(crate) fn set_expiring(&mut self, key: &[u8], value: Bytes, ttl: Duration) -> Option<()> {
+        if ttl.is_zero() {
+            return None;
+        }
+        let at = Instant::now().checked_add(ttl)?;
+        self.insert(key, value, Some(at));
+        Some(())
+    }
+
+    pub(crate) fn change_ttl(&mut self, key: &[u8], ttl: Option<Duration>) -> Option<bool> {
+        if ttl == Some(Duration::ZERO) {
+            return Some(self.delete(key));
+        }
+        let now = Instant::now();
+        let deadline = match ttl {
+            Some(t) => Some(now.checked_add(t)?),
+            None => None,
+        };
+        let Some(entry) = self.entries.get_mut(key).filter(|e| e.live(now)) else {
+            return Some(false);
+        };
+        if let Some(old) = entry.deadline {
+            self.wheel.cancel(old, key);
+        } else if deadline.is_none() {
+            return Some(false);
+        }
+        entry.deadline = deadline;
+        if let Some(at) = deadline {
+            self.wheel.schedule(at, key);
+        }
+        Some(true)
+    }
+
+    /// Redis sentinel values distinguish a missing key from a persistent one.
+    pub(crate) fn ttl(&self, key: &[u8], millis: bool) -> i64 {
+        let now = Instant::now();
+        let Some(entry) = self.entries.get(key).filter(|e| e.live(now)) else {
+            return -2;
+        };
+        let Some(at) = entry.deadline else { return -1 };
+        let ms = at.duration_since(now).as_millis();
+        let n = if millis { ms } else { (ms + 500) / 1000 };
+        i64::try_from(n).unwrap_or(i64::MAX)
+    }
+
+    pub(crate) fn reclaim(&mut self) -> usize {
+        self.wheel.advance(Instant::now(), BATCH, |at, key| {
+            if self
+                .entries
+                .get(key)
+                .is_some_and(|entry| entry.deadline == Some(at))
+            {
+                self.entries.remove(key);
+            }
+        })
+    }
+
+    /// Physical entries, including expired items awaiting reclamation.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
-
-    /// Returns true when no keys are stored.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -140,5 +232,104 @@ mod tests {
         second.set(b"k", b"b");
         assert!(first.delete(b"k"));
         assert_eq!(second.get(b"k").unwrap().as_ref(), b"b");
+    }
+}
+
+#[cfg(test)]
+mod expiration_tests {
+    use super::*;
+    use tokio::time::advance;
+    fn paused(test: impl Future<Output = ()>) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(test);
+    }
+
+    #[test]
+    fn deadline_boundary_is_independent_of_cleanup() {
+        paused(async {
+            let mut s = Shard::new();
+            for key in [b"a", b"b"] {
+                s.set_expiring(key, Bytes::new(), Duration::from_millis(1500))
+                    .unwrap();
+            }
+            assert_eq!(s.ttl(b"a", false), 2);
+            assert_eq!(s.ttl(b"a", true), 1500);
+            advance(Duration::from_millis(1499)).await;
+            assert!(s.exists(b"a"));
+            assert_eq!(s.ttl(b"a", true), 1);
+            assert_eq!(s.ttl(b"a", false), 0);
+            advance(Duration::from_millis(1)).await;
+            assert_eq!(s.len(), 2);
+            assert!(!s.exists(b"a"));
+            assert!(s.get(b"a").is_none());
+            assert_eq!(s.ttl(b"a", true), -2);
+            assert_eq!(s.change_ttl(b"a", None), Some(false));
+            assert_eq!(
+                s.change_ttl(b"a", Some(Duration::from_secs(1))),
+                Some(false)
+            );
+            assert!(!s.delete(b"b"));
+            s.set(b"a", b"new");
+            s.reclaim();
+            assert_eq!(s.get(b"a").unwrap(), &b"new"[..]);
+            assert_eq!(s.wheel.len(), 0);
+        });
+    }
+
+    #[test]
+    fn renewal_persistence_and_overwrite_cancel_old_events() {
+        paused(async {
+            let mut s = Shard::new();
+            let short = Duration::from_millis(10);
+            for k in [b"a", b"b", b"c", b"d"] {
+                s.set_expiring(k, Bytes::new(), short).unwrap();
+            }
+            for t in 11..=1000 {
+                assert_eq!(
+                    s.change_ttl(b"a", Some(Duration::from_millis(t))),
+                    Some(true)
+                );
+                assert_eq!(s.wheel.len(), 4);
+            }
+            assert_eq!(s.change_ttl(b"b", None), Some(true));
+            s.set(b"c", b"new");
+            assert!(s.delete(b"d"));
+            assert_eq!(s.wheel.len(), 1);
+            advance(short).await;
+            assert_eq!(s.reclaim(), 0);
+            assert_eq!(s.ttl(b"a", true), 990);
+            assert_eq!(s.ttl(b"b", true), -1);
+            assert_eq!(s.ttl(b"c", true), -1);
+            assert_eq!(s.change_ttl(b"a", Some(short)), Some(true));
+            advance(short).await;
+            assert_eq!(s.reclaim(), 1);
+            assert_eq!(s.len(), 2);
+            assert_eq!(s.wheel.len(), 0);
+        });
+    }
+
+    #[test]
+    fn bounded_batches_wrap_and_catch_up() {
+        paused(async {
+            let mut s = Shard::with_tick(Duration::from_millis(1));
+            for n in 0..BATCH + 5 {
+                s.set_expiring(&n.to_le_bytes(), Bytes::new(), Duration::from_millis(1))
+                    .unwrap();
+            }
+            s.set_expiring(b"long", Bytes::new(), Duration::from_millis(513))
+                .unwrap();
+            advance(Duration::from_millis(1)).await;
+            assert_eq!(s.reclaim(), BATCH);
+            advance(Duration::from_millis(1)).await;
+            assert_eq!(s.reclaim(), 5);
+            assert!(s.exists(b"long"));
+            advance(Duration::from_secs(60)).await;
+            assert_eq!(s.reclaim(), 1);
+            assert!(s.is_empty());
+        });
     }
 }

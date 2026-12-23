@@ -1,6 +1,7 @@
 //! Loopback TCP transport. The protocol handler runs on the owning worker.
 use super::{Client, Command, Engine, Error, Shard};
 use bytes::Bytes;
+use std::time::Duration;
 use std::{
     cell::RefCell,
     io,
@@ -35,6 +36,38 @@ impl Session {
             Ok(())
         } else {
             self.client.set(key, value).await
+        }
+    }
+    pub async fn set_expiring(
+        &mut self,
+        key: Bytes,
+        value: Bytes,
+        ttl: Duration,
+    ) -> Result<(), Error> {
+        if self.local(&key)? {
+            self.shard
+                .borrow_mut()
+                .set_expiring(&key, value, ttl)
+                .ok_or(Error::InvalidExpiration)
+        } else {
+            self.client.set_expiring(key, value, ttl).await
+        }
+    }
+    pub async fn change_ttl(&mut self, key: Bytes, ttl: Option<Duration>) -> Result<bool, Error> {
+        if self.local(&key)? {
+            self.shard
+                .borrow_mut()
+                .change_ttl(&key, ttl)
+                .ok_or(Error::InvalidExpiration)
+        } else {
+            self.client.change_ttl(key, ttl).await
+        }
+    }
+    pub async fn ttl(&mut self, key: Bytes, millis: bool) -> Result<i64, Error> {
+        if self.local(&key)? {
+            Ok(self.shard.borrow().ttl(&key, millis))
+        } else {
+            self.client.ttl(key, millis).await
         }
     }
     pub async fn get(&mut self, key: Bytes) -> Result<Option<Bytes>, Error> {

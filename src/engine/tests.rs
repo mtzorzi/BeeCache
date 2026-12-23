@@ -126,7 +126,7 @@ fn full_queue_suspends_then_resumes() {
         drop(slot);
         cmd.execute(&mut Shard::new());
         assert!(!first.await.unwrap());
-        let worker = tokio::task::spawn_local(serve(rx));
+        let worker = tokio::task::spawn_local(serve(rx, DEFAULT_TICK));
         assert_eq!(read.await.unwrap(), None);
         c.0.close();
         worker.await.unwrap();
@@ -144,7 +144,7 @@ fn shutdown_drains_accepted_commands_and_rejects_waiters() {
         assert_eq!(rx.len(), 1);
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         c.0.close();
-        serve(rx).await;
+        serve(rx, DEFAULT_TICK).await;
         write.await.unwrap();
         assert!(matches!(waiting.await, Err(Error::Closed)));
     });
@@ -203,6 +203,14 @@ fn tcp_local_path_bypasses_saturated_queue() {
                     .set(key.clone(), Bytes::from(vec![value]))
                     .await
                     .unwrap();
+                let stored = session.get(key.clone()).await.unwrap().unwrap();
+                session
+                    .set_expiring(key.clone(), stored, Duration::from_secs(60))
+                    .await
+                    .unwrap();
+                assert!((1..=60000).contains(&session.ttl(key.clone(), true).await.unwrap()));
+                assert!(session.change_ttl(key.clone(), None).await.unwrap());
+                assert_eq!(session.ttl(key.clone(), false).await.unwrap(), -1);
                 assert!(session.exists(key.clone()).await.unwrap());
                 let result = session.get(key.clone()).await.unwrap().unwrap();
                 assert!(session.del(key).await.unwrap());
@@ -247,6 +255,14 @@ fn tcp_round_robin_remote_operations_and_idle_shutdown() {
                         .set(key.clone(), Bytes::copy_from_slice(&input))
                         .await
                         .unwrap();
+                    let stored = session.get(key.clone()).await.unwrap().unwrap();
+                    session
+                        .set_expiring(key.clone(), stored, Duration::from_secs(60))
+                        .await
+                        .unwrap();
+                    assert!((1..=60000).contains(&session.ttl(key.clone(), true).await.unwrap()));
+                    assert!(session.change_ttl(key.clone(), None).await.unwrap());
+                    assert_eq!(session.ttl(key.clone(), false).await.unwrap(), -1);
                     assert!(session.exists(key.clone()).await.unwrap());
                     let result = session.get(key.clone()).await.unwrap().unwrap();
                     assert!(session.del(key).await.unwrap());
@@ -293,4 +309,109 @@ fn tcp_connection_limit_releases_on_eof() {
         assert_eq!(next.read_u8().await.unwrap(), 7);
         engine.shutdown().await.unwrap();
     });
+}
+
+#[test]
+fn invalid_tick_or_deadline_cannot_replace_value() {
+    run(async {
+        for tick in [Duration::ZERO, Duration::MAX] {
+            assert!(matches!(
+                Engine::start_with_tick(1, 1, tick),
+                Err(Error::InvalidExpiration)
+            ));
+        }
+        let engine = Engine::start(1, 1).unwrap();
+        let client = engine.client();
+        client
+            .set(Bytes::new(), Bytes::from_static(b"ok"))
+            .await
+            .unwrap();
+        for ttl in [Duration::ZERO, Duration::MAX] {
+            assert!(matches!(
+                client.set_expiring(Bytes::new(), Bytes::new(), ttl).await,
+                Err(Error::InvalidExpiration)
+            ));
+        }
+        assert_eq!(client.get(Bytes::new()).await.unwrap().unwrap(), b"ok"[..]);
+        engine.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn idle_worker_reclaims_without_reads() {
+    run(async {
+        tokio::time::pause();
+        let (c, rx) = paused();
+        let worker = tokio::task::spawn_local(serve(rx, Duration::from_millis(5)));
+        c.set_expiring(Bytes::new(), Bytes::new(), Duration::from_millis(20))
+            .await
+            .unwrap();
+        for (delay, count) in [(10, 1), (20, 0)] {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            let (tx, rx) = oneshot::channel();
+            c.enqueue(
+                0,
+                Command::Launch(Box::new(move |s| {
+                    let _ = tx.send(s.borrow().len());
+                })),
+            )
+            .await
+            .unwrap();
+            assert_eq!(rx.await.unwrap(), count);
+        }
+        c.0.close();
+        worker.await.unwrap();
+    });
+}
+
+/// Local cadence experiment. No timing threshold belongs in the quality gate.
+#[test]
+#[ignore = "manual wall-clock cleanup measurement"]
+fn measure_reclamation_lag() {
+    Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(tokio::task::LocalSet::new().run_until(async {
+            for ms in [5, 10, 20] {
+                let (c, rx) = paused();
+                let tick = Duration::from_millis(ms);
+                let worker = tokio::task::spawn_local(serve(rx, tick));
+                let (tx, ready) = oneshot::channel();
+                c.enqueue(
+                    0,
+                    Command::Launch(Box::new(move |s| {
+                        tokio::task::spawn_local(async move {
+                            let mut samples = Vec::new();
+                            for ttl in 1..=40 {
+                                let ttl = Duration::from_millis(ttl);
+                                let due = std::time::Instant::now() + ttl;
+                                s.borrow_mut()
+                                    .set_expiring(b"k", Bytes::new(), ttl)
+                                    .unwrap();
+                                tokio::time::sleep(ttl).await;
+                                while !s.borrow().is_empty() {
+                                    tokio::time::sleep(Duration::from_millis(1)).await;
+                                }
+                                samples.push(due.elapsed().as_micros());
+                            }
+                            samples.sort_unstable();
+                            let _ = tx.send(samples);
+                        });
+                    })),
+                )
+                .await
+                .unwrap();
+                let samples = timeout(Duration::from_secs(10), ready)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                println!(
+                    "tick={ms}ms, n=40, observed lag (us) p50={} p95={} max={}",
+                    samples[19], samples[37], samples[39]
+                );
+                c.0.close();
+                worker.await.unwrap();
+            }
+        }));
 }

@@ -84,6 +84,11 @@ def smoke(endpoint):
                                 (b"GET", b"EXISTS", b"DEL", b"GET"))
             exchange(second, pipeline, b"$2\r\n\xff\x00\r\n:1\r\n:1\r\n$-1\r\n")
         exchange(first, request(b"EXISTS", key), b":0\r\n")
+        exchange(first, request(b"SET", key, b"", b"PX", b"60000"), b"+OK\r\n")
+        exchange(first, request(b"PERSIST", key), b":1\r\n")
+        exchange(first, request(b"TTL", key), b":-1\r\n")
+        exchange(first, request(b"EXPIRE", key, b"0"), b":1\r\n")
+        exchange(first, request(b"PTTL", key), b":-2\r\n")
         first.shutdown(socket.SHUT_WR)
         if first.recv(1):
             raise ValueError("unexpected trailing response")

@@ -18,17 +18,29 @@ BeeCache is an independent open-source engineering project to build a high-perfo
 
 ## Current implementation
 
-The in-memory server handles RESP2 PING, SET, GET, DEL and EXISTS. DEL and EXISTS
-accept one key each. The server binds to loopback and has no authentication,
-expiration, persistence or storage memory budget. Use synthetic data for local development.
+The loopback server supports RESP2 PING, SET, GET, DEL, EXISTS, EXPIRE, TTL,
+PTTL and PERSIST. Key commands operate on one key. Use synthetic data for
+local development. Authentication, persistence and storage memory limits
+are still pending.
+
+### Expiration
+
+- SET key value EX seconds or PX milliseconds requires a positive integer.
+  A plain SET clears any previous deadline. Invalid options leave the entry intact.
+- EXPIRE key seconds returns 1 on success or 0 for an absent key. Zero or a
+  negative duration deletes a live entry immediately.
+- TTL and PTTL return remaining seconds and milliseconds respectively, -1 for
+  a persistent entry and -2 for an absent or expired key.
+- PERSIST removes an existing deadline and returns 1 if it changed the entry.
+  Conditional SET and EXPIRE options are outside this subset.
+
+Deadlines use monotonic time. BEECACHE_TICK_MS controls physical cleanup
+(1 to 60000 milliseconds, default 10). Expired keys are invisible even while
+waiting for cleanup. See [Task 008](docs/plans/008-expiration.md).
 
 Run `cargo run --locked --release` and try `redis-cli -2 PING` in another
 terminal. Stop with Ctrl+C. The default port is 6379. Set `BEECACHE_PORT=0`
 to let the OS choose a free port and read it from the startup line.
-
-Task 007 and the Engineering Harness subtasks 007.1–007.3 are complete.
-Next on the [roadmap](ROADMAP.md) is **Task 008 — TTL & Expiration**
-under [ADR-006](docs/adr/006-expiration.md).
 
 ## Development commands
 

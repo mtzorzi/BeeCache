@@ -68,3 +68,48 @@ fn framing_errors() {
         b"-ERR protocol error\r\n",
     );
 }
+
+#[test]
+fn expiration_pipeline_and_immediate_deletion() {
+    exchange(&[
+        &[b"TTL",b"k"], &[b"EXPIRE",b"k",b"42"], &[b"PERSIST",b"k"],
+        &[b"SET",b"k",b"v",b"ex",b"3600"], &[b"persist",b"k"], &[b"PERSIST",b"k"],
+        &[b"PTTL",b"k"], &[b"expire",b"k",b"60"], &[b"SET",b"k",b"plain"],
+        &[b"TTL",b"k"], &[b"EXPIRE",b"k",b"-1"], &[b"GET",b"k"],
+        &[b"SET",b"\0",b"",b"PX",b"60000"], &[b"EXPIRE",b"\0",b"0"],
+        &[b"pttl",b"\0"], &[b"EXISTS",b"\0"], &[b"DEL",b"\0"]
+    ],b"",b":-2\r\n:0\r\n:0\r\n+OK\r\n:1\r\n:0\r\n:-1\r\n:1\r\n+OK\r\n:-1\r\n:1\r\n$-1\r\n+OK\r\n:1\r\n:-2\r\n:0\r\n:0\r\n");
+}
+
+#[test]
+fn invalid_expiration_preserves_entry_and_connection() {
+    for arg in [
+        b"0".as_slice(),
+        b"-1",
+        b"1.1",
+        b"+3",
+        b"01",
+        b"",
+        b"\xff",
+        b"9223372036854775808",
+    ] {
+        let mut reply = b"+OK\r\n".to_vec();
+        if arg == b"0" || arg == b"-1" {
+            reply.extend(b"-ERR invalid expire time in 'set' command\r\n");
+        } else {
+            reply.extend(b"-ERR value is not an integer or out of range\r\n");
+        }
+        reply.extend(b"$1\r\nv\r\n:1\r\n");
+        exchange(
+            &[
+                &[b"SET", b"k", b"v", b"PX", b"60000"],
+                &[b"SET", b"k", b"x", b"PX", arg],
+                &[b"GET", b"k"],
+                &[b"PERSIST", b"k"],
+            ],
+            b"",
+            &reply,
+        );
+    }
+    exchange(&[&[b"EXPIRE",b"k",b"9223372036854775807"],&[b"SET",b"k",b"v",b"EX",b"1",b"PX",b"1"],&[b"TTL"],&[b"PING"]],b"",b"-ERR value is not an integer or out of range\r\n-ERR syntax error\r\n-ERR wrong number of arguments\r\n+PONG\r\n");
+}

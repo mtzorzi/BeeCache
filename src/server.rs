@@ -4,6 +4,7 @@ use beecache::{
     resp2::{Decoder, Reply},
 };
 use bytes::{Bytes, BytesMut};
+use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -38,7 +39,17 @@ pub async fn handle(mut socket: TcpStream, mut session: Session) {
                 }
             };
             out.clear();
-            if execute(&mut session, &args, &mut out).await.is_err() {
+            if let Err(err) = execute(&mut session, &args, &mut out).await {
+                if matches!(err, Error::InvalidExpiration) {
+                    if socket
+                        .write_all(b"-ERR invalid expire time\r\n")
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
                 let _ = socket.write_all(b"-ERR engine unavailable\r\n").await;
                 return;
             }
@@ -51,6 +62,18 @@ pub async fn handle(mut socket: TcpStream, mut session: Session) {
             }
         }
     }
+}
+
+// Accept canonical signed decimal integers without interpreting key or value bytes.
+fn integer(raw: &[u8]) -> Option<i64> {
+    let n = std::str::from_utf8(raw).ok()?.parse::<i64>().ok()?;
+    (n.to_string().as_bytes() == raw).then_some(n)
+}
+
+fn duration(raw: &[u8], seconds: bool) -> Option<Duration> {
+    let n = integer(raw)?;
+    let ms = if seconds { n.checked_mul(1000)? } else { n };
+    Some(Duration::from_millis(ms.max(0) as u64))
 }
 
 async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> Result<(), Error> {
@@ -66,9 +89,52 @@ async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> R
             _ => arity,
         }
     } else if name.eq_ignore_ascii_case(b"SET") {
-        if let [key, data] = params {
-            session.set(key.clone(), data.clone()).await?;
-            Reply::Simple("OK")
+        match params {
+            [key, data] => {
+                session.set(key.clone(), data.clone()).await?;
+                Reply::Simple("OK")
+            }
+            [key, data, unit, raw]
+                if unit.eq_ignore_ascii_case(b"EX") || unit.eq_ignore_ascii_case(b"PX") =>
+            {
+                match duration(raw, unit.eq_ignore_ascii_case(b"EX")) {
+                    None => Reply::Error("ERR value is not an integer or out of range"),
+                    Some(Duration::ZERO) => {
+                        Reply::Error("ERR invalid expire time in 'set' command")
+                    }
+                    Some(ttl) => {
+                        session.set_expiring(key.clone(), data.clone(), ttl).await?;
+                        Reply::Simple("OK")
+                    }
+                }
+            }
+            [_, _, ..] => Reply::Error("ERR syntax error"),
+            _ => arity,
+        }
+    } else if name.eq_ignore_ascii_case(b"EXPIRE") {
+        if let [key, raw] = params {
+            match duration(raw, true) {
+                Some(ttl) => {
+                    Reply::Integer(i64::from(session.change_ttl(key.clone(), Some(ttl)).await?))
+                }
+                None => Reply::Error("ERR value is not an integer or out of range"),
+            }
+        } else {
+            arity
+        }
+    } else if name.eq_ignore_ascii_case(b"PERSIST") {
+        if let [key] = params {
+            Reply::Integer(i64::from(session.change_ttl(key.clone(), None).await?))
+        } else {
+            arity
+        }
+    } else if name.eq_ignore_ascii_case(b"TTL") || name.eq_ignore_ascii_case(b"PTTL") {
+        if let [key] = params {
+            Reply::Integer(
+                session
+                    .ttl(key.clone(), name.eq_ignore_ascii_case(b"PTTL"))
+                    .await?,
+            )
         } else {
             arity
         }

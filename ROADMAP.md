@@ -25,7 +25,7 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 
 ## M2 — Cache semantics and capacity
 
-- [ ] Task 008 — TTL & Expiration ([ADR-006](docs/adr/006-expiration.md)).
+- [x] Task 008 — TTL & Expiration ([ADR-006](docs/adr/006-expiration.md)).
   - Support SET EX/PX, EXPIRE, TTL, PTTL and PERSIST.
   - Use a monotonic clock. Treat expired keys as absent on access, even before memory is reclaimed.
   - Advance a timing wheel per shard and reclaim expired entries in bounded batches.

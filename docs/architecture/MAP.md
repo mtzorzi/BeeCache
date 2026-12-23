@@ -28,6 +28,7 @@ flowchart TD
 | Sequential dispatch | [server](../../src/server.rs) | [pipeline tests](../../src/server/tests.rs) | 002, 008 |
 | Routing and bounded admission | [Client and Router](../../src/engine.rs) | [shutdown tests](../../src/engine/tests.rs) | 003, 008 |
 | Binary entry ownership | [Shard and tests](../../src/storage.rs) | borrowed reads, owned writes | 004 |
+| Expiration | [Shard](../../src/storage.rs), [wheel](../../src/storage/wheel.rs) | [worker timers](../../src/engine/tests.rs), [protocol](../../src/server/tests.rs) | 002, 004, 006 |
 | Engineering checks | [quality gate](../../scripts/check.sh), [licenses](../../deny.toml) | [harness](../development/HARNESS.md) | 000, 011 |
 
 ## Follow a GET
@@ -49,6 +50,17 @@ flowchart TD
 4. The connection worker encodes a missing value as a null bulk string and
    an empty value as a zero-length bulk string. A framing failure ends the
    connection. A valid frame with a command error permits another command.
+
+## Expiration
+
+The owner computes relative deadlines at execution. Both Session and Client
+use the same Shard methods. A monotonic deadline determines visibility on every
+key access. Physical counts can include expired entries until reclamation.
+Each worker has one periodic task and a 256-slot timing wheel. Ordered buckets
+retain one owned key copy per scheduled deadline. Updates cancel old events.
+Long delays need no per-key timer. Each tick processes at most 128 events,
+checks deadlines against current entries and skips missed timer bursts.
+The timer is cancelled when the worker inbox finishes draining.
 
 ## Saturation and shutdown
 

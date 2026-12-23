@@ -10,6 +10,7 @@ A passing check covers a specific failure mode. Review the last column independe
 | Bound admission and preserve shutdown (005, 008) | A waiting producer prevents the last receive | `cargo test --locked shutdown_drains_accepted_commands_and_rejects_waiters` | Who releases capacity if the caller disappears? |
 | Preserve binary identity (002, 004) | Empty values become null or payload CRLF splits a frame | `cargo test --locked resp2::tests` | Can a small stored slice retain an entire receive buffer? |
 | Preserve command order and scope (002, 008) | A failed multi-key DEL mutates its first key | `cargo test --locked --bin beecache` | Can a later command run before a remote write completes? |
+| Separate logical expiry from physical cleanup (006) | A stale event deletes a renewed value | `cargo test --locked expiration_tests` | Do expired keys appear absent before the next tick? |
 | Bound exposure (010) | A configuration opens the listener on all interfaces | `cargo test --locked tcp_loopback_only_and_bind_errors` | Do error paths disclose keys, values or credentials? |
 | Keep the build open and safe (000, 003) | A new dependency changes licenses or enables another runtime | `cargo deny check licenses` and `./scripts/architecture.sh` | Were sources, notices and resolved features reviewed? |
 | Match claims to evidence (011) | PING timing is presented as GET throughput | Inspect [measurement scope](../development/HARNESS.md) and [client](../../scripts/harness.py) | Did the workload reach the claimed subsystem on controlled hardware? |
