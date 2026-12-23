@@ -45,7 +45,8 @@ to let the OS choose a free port and read it from the startup line.
 ## Development commands
 
 - `./scripts/context.sh` summarizes local changes and open milestones.
-- `./scripts/check.sh` runs the quality gates and a real server smoke test.
+- `./scripts/check-local.sh` is required before review and publication. See [security setup](docs/development/SECURITY.md).
+- `./scripts/security.sh` runs just the local secret and dependency checks.
 - `python3 scripts/harness.py bench` checks the local measurement workflow.
 
 See the [engineering harness](docs/development/HARNESS.md) for prerequisites,

@@ -21,7 +21,7 @@ In a review-only request report issues without editing the implementation.
   error paths. Flag logs containing raw keys or values. For dependency changes
   check resolved features, license choices and notices against ADR-000.
 - Run `./scripts/architecture.sh` for compiler and dependency checks. Use
-  focused regression tests and the full gates when relevant. A PING rehearsal
+  focused tests for review. Before publication require `./scripts/check-local.sh` and sanitized evidence. A PING rehearsal
   does not measure the storage path (ADR-011).
 
 Lead with concrete findings in severity order. Give file and line, trigger,
