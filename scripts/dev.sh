@@ -56,15 +56,8 @@ else
 fi
 [[ $(arch "$machine") == "$native" ]] || die "Use a native container engine"
 image="localhost/beecache-dev:008.03-$native-$uid-$gid"
-if [[ $1 == scan ]]; then
+if [[ $1 == scan || $1 == build ]]; then
     exec python3 -I scripts/image_security.py "$runtime" "$image" "${build[@]}"
-fi
-if [[ $1 == build ]]; then
-    context=$(mktemp -d)
-    trap 'unlink "$context/Containerfile" && rmdir "$context"' EXIT
-    cp Containerfile "$context/"
-    (cd "$context" && "$runtime" "${build[@]}" -t "$image" .)
-    exit 0
 fi
 
 common=$(git rev-parse --path-format=absolute --git-common-dir)

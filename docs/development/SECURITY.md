@@ -134,7 +134,10 @@ checks [Grype 0.124.0](https://github.com/anchore/grype/releases/tag/v0.124.0)
 the cached vulnerability database, private temporary archive and build layers.
 
 The [scanner](../../scripts/image_security.py) builds the current recipe,
-exports by immutable image ID and checks the ID returned by Grype. Only
+exports the untagged candidate by immutable ID and checks the ID returned
+by Grype. Both build and scan use this path. Only after policy success
+does the engine tag that exact ID. Build, export, scanner and policy failures
+leave the prior tag intact. Untagged layers may remain in the local cache. Only
 the final Linux filesystem for the current platform is scanned. No scanner
 socket mount, uploaded image or stored raw report. The engine and scripts
 must be trusted. Network access is needed for public downloads and database

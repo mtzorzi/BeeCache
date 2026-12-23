@@ -33,6 +33,8 @@ From the checkout, fetch the base on the host using your own Git setup.
 
 ```bash
 git fetch origin main
+# Host prerequisites: Python 3.10+, curl, tar, sha256sum or shasum
+./scripts/install-grype.sh
 ./scripts/dev.sh build
 ./scripts/dev.sh test
 ./scripts/dev.sh check
@@ -44,6 +46,14 @@ exit
 ./scripts/dev.sh run
 # Ctrl-C to stop
 ```
+
+Both `build` and `scan` build an untagged candidate and run the same host
+image gate. Run either once per validation. The working tag changes only
+after a successful scan. A failed scan leaves any prior tag untouched.
+On first setup there is no runnable image until a build passes. After a
+failure stop and resolve it before testing changes. An older tag may still
+be runnable and does not prove the current recipe passed. Rebuild once
+when upgrading from an earlier launcher that tagged before validation.
 
 Podman takes precedence when installed. Use `./scripts/dev.sh --runtime docker build`
 and the same flag for each command, or export

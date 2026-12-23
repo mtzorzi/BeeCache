@@ -66,7 +66,7 @@ def scan(runtime, tag, *build):
         context.mkdir()
         shutil.copyfile("Containerfile", context / "Containerfile")
         iid = root / "iid"
-        subprocess.run([runtime, *build, "--iidfile", iid, "-t", tag, "."],
+        subprocess.run([runtime, *build, "--iidfile", iid, "."],
                        cwd=context, check=True)
         image_id = iid.read_text().strip().removeprefix("sha256:")
         require(re.fullmatch("[a-f0-9]{64}", image_id), "invalid build ID")
@@ -76,6 +76,9 @@ def scan(runtime, tag, *build):
             [scanner, "docker-archive:" + str(archive), "-o", "json", "-q"],
             cwd=tmp, env=env)
         evaluate(json.loads(report), image_id)
+        # Only the immutable ID checked above may replace the working tag.
+        subprocess.run([runtime, "tag", image_id, tag], check=True)
+        print("Promoted", image_id, "to", tag)
 
 
 if __name__ == "__main__":
