@@ -53,6 +53,7 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 - [ ] Run reproducible comparative benchmarks on controlled Linux hardware under equivalent resource budgets ([ADR-011](docs/adr/011-testing.md)). Include single-worker and multi-worker runs.
 - [ ] Perform a dedicated optimization pass on measured bottlenecks. Repeat the same workloads and record before-and-after results alongside correctness checks.
 - [ ] Finalize release documentation with the methodology, results and known limitations.
+- [ ] Implement and validate [Release Engineering & OCI Distribution](docs/adr/014-release-engineering.md) for both target platforms.
 - [ ] Publish V0.1 only after the above acceptance checks, with GPL source and notices.
 
 ## Future (not part of V0.1)
