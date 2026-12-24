@@ -200,5 +200,6 @@ Keep the workflow available to documentation-only PRs as well.
 - **Release-authoritative.** Official release artifacts will be built and
   published by CI. Local builds support development and validation only.
 
-Migration to CI-minimal and release controls are separate future tasks. This
-change adds no release jobs, signing, SBOM generation or artifact publication.
+Migration to CI-minimal and release controls are separate future tasks.
+See [ADR-014](../adr/014-release-engineering.md) for the release
+gates and OCI distribution policy.
