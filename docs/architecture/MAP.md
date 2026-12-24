@@ -28,6 +28,7 @@ flowchart TD
 | Sequential dispatch | [server](../../src/server.rs) | [pipeline tests](../../src/server/tests.rs) | 002, 008 |
 | Routing and bounded admission | [Client and Router](../../src/engine.rs) | [shutdown tests](../../src/engine/tests.rs) | 003, 008 |
 | Binary entry ownership | [Shard and tests](../../src/storage.rs) | borrowed reads, owned writes | 004 |
+| Physical shard usage | [Accounting](../../src/storage/accounting.rs), [model](MEMORY.md) | `cargo test --locked accounting` | 003, 004, 005, 006, 007 |
 | Expiration | [Shard](../../src/storage.rs), [wheel](../../src/storage/wheel.rs) | [worker timers](../../src/engine/tests.rs), [protocol](../../src/server/tests.rs) | 002, 004, 006 |
 | Engineering checks | [local gate](../../scripts/check-local.sh), [security](../../scripts/security.sh), [policy](../../deny.toml) | [harness](../development/HARNESS.md) | 000, 011 |
 

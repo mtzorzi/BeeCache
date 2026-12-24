@@ -1,3 +1,4 @@
+use super::accounting::{add, layout, sub};
 use std::{collections::BTreeSet, time::Duration};
 use tokio::time::Instant;
 
@@ -10,6 +11,8 @@ pub(super) struct Wheel {
     start: Instant,
     tick: Duration,
     cursor: u128,
+    events: usize,
+    key_bytes: usize,
     slots: Vec<Bucket>,
 }
 
@@ -19,6 +22,8 @@ impl Wheel {
             start: Instant::now(),
             tick,
             cursor: 1,
+            events: 0,
+            key_bytes: 0,
             slots: (0..SLOTS).map(|_| Bucket::new()).collect(),
         }
     }
@@ -33,11 +38,41 @@ impl Wheel {
     }
 
     pub(super) fn schedule(&mut self, at: Instant, key: &[u8]) {
-        self.bucket(at).insert((at, key.into()));
+        if self.bucket(at).insert((at, key.into())) {
+            self.events = add(self.events, 1);
+            self.key_bytes = add(self.key_bytes, key.len());
+        }
     }
 
     pub(super) fn cancel(&mut self, at: Instant, key: &[u8]) {
-        self.bucket(at).remove(&(at, key.into()));
+        if self.bucket(at).remove(&(at, key.into())) {
+            self.retire(key);
+        }
+    }
+
+    fn retire(&mut self, key: &[u8]) {
+        self.events = sub(self.events, 1);
+        self.key_bytes = sub(self.key_bytes, key.len());
+    }
+
+    pub(super) fn usage(&self) -> (usize, usize, usize, usize) {
+        (
+            self.events,
+            self.key_bytes,
+            layout::<(Instant, Box<[u8]>)>(self.events),
+            layout::<Bucket>(self.slots.capacity()),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn scan(&self) -> (usize, usize, usize, usize) {
+        let events = self.slots.iter().flatten();
+        (
+            events.clone().count(),
+            events.clone().map(|(_, k)| k.len()).sum(),
+            events.map(std::mem::size_of_val).sum(),
+            self.slots.capacity() * size_of::<Bucket>(),
+        )
     }
 
     pub(super) fn advance(
@@ -54,6 +89,7 @@ impl Wheel {
             let bucket = &mut self.slots[self.cursor as usize % SLOTS];
             if bucket.first().is_some_and(|(at, _)| *at <= now) {
                 if let Some((at, key)) = bucket.pop_first() {
+                    self.retire(&key);
                     remove(at, &key);
                     processed += 1;
                 }
