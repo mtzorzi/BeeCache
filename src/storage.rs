@@ -1,7 +1,9 @@
 //! Binary in-memory storage for a single worker.
 mod accounting;
+mod budget;
 pub use accounting::MemoryUsage;
 use accounting::{Payload, add, sub};
+pub use budget::{DEFAULT_STORAGE_BYTES, WriteError};
 mod wheel;
 use bytes::Bytes;
 use hashbrown::{HashMap, hash_map::EntryRef};
@@ -31,9 +33,11 @@ impl Entry {
     }
 }
 
-/// An independent collection of binary entries with no capacity limit enforced.
+/// An independent collection of binary entries with a fixed storage budget.
 pub struct Shard {
     entries: HashMap<Box<[u8]>, Entry, RandomState>,
+    budget: usize,
+    rejected_layout: Option<(usize, usize)>,
     payload: Payload,
     wheel: Wheel,
 }
@@ -52,23 +56,26 @@ impl Shard {
     pub(crate) fn with_tick(tick: Duration) -> Self {
         Self {
             entries: HashMap::with_hasher(RandomState::new()),
+            budget: DEFAULT_STORAGE_BYTES,
+            rejected_layout: None,
             payload: Payload::default(),
             wheel: Wheel::new(tick),
         }
     }
 
-    pub fn set(&mut self, key: &[u8], value: &[u8]) {
-        let _ = self.write(key, value, SetCondition::Always, None);
+    pub fn set(&mut self, key: &[u8], value: &[u8]) -> Result<(), WriteError> {
+        self.write(key, value, SetCondition::Always, None)
+            .map(|_| ())
     }
 
-    /// None means invalid expiration. Some(false) leaves the entry and wheel intact.
+    /// Ok(false) leaves the entry and wheel intact.
     pub fn set_with_options(
         &mut self,
         key: &[u8],
         value: Bytes,
         condition: SetCondition,
         ttl: Option<Duration>,
-    ) -> Option<bool> {
+    ) -> Result<bool, WriteError> {
         self.write(key, &value, condition, ttl)
     }
 
@@ -78,37 +85,37 @@ impl Shard {
         value: &[u8],
         condition: SetCondition,
         ttl: Option<Duration>,
-    ) -> Option<bool> {
+    ) -> Result<bool, WriteError> {
         let now = Instant::now();
         let deadline = match ttl {
-            Some(Duration::ZERO) => return None,
-            Some(t) => Some(now.checked_add(t)?),
+            Some(Duration::ZERO) => return Err(WriteError::InvalidExpiration),
+            Some(t) => Some(now.checked_add(t).ok_or(WriteError::InvalidExpiration)?),
             None => None,
         };
+        if condition != SetCondition::Always {
+            let live = self.entries.get(key).is_some_and(|e| e.live(now));
+            if (condition == SetCondition::IfAbsent && live)
+                || (condition == SetCondition::IfPresent && !live)
+            {
+                return Ok(false);
+            }
+        }
+        let projected = self.admit(key, value.len(), deadline.is_some(), now)?;
         // A caller's Bytes may be a tiny slice of an arbitrarily large buffer.
-        let item = || Entry {
+        let item = Entry {
             value: Bytes::copy_from_slice(value),
             deadline,
         };
         match self.entries.entry_ref(key) {
             EntryRef::Occupied(mut entry) => {
-                let live = entry.get().live(now);
-                if (condition == SetCondition::IfAbsent && live)
-                    || (condition == SetCondition::IfPresent && !live)
-                {
-                    return Some(false);
-                }
-                let replaced = entry.insert(item());
+                let replaced = entry.insert(item);
                 self.payload.values = sub(self.payload.values, replaced.value.len());
                 if let Some(old) = replaced.deadline {
                     self.wheel.cancel(old, key);
                 }
             }
             EntryRef::Vacant(entry) => {
-                if condition == SetCondition::IfPresent {
-                    return Some(false);
-                }
-                entry.insert_with_key(Box::from(key), item());
+                entry.insert_with_key(Box::from(key), item);
                 self.payload.keys = add(self.payload.keys, key.len());
             }
         }
@@ -116,7 +123,8 @@ impl Shard {
         if let Some(at) = deadline {
             self.wheel.schedule(at, key);
         }
-        Some(true)
+        debug_assert_eq!(self.memory_usage().accounted_bytes, projected);
+        Ok(true)
     }
 
     pub fn get(&self, key: &[u8]) -> Option<&Bytes> {
@@ -140,28 +148,36 @@ impl Shard {
         live
     }
 
-    pub(crate) fn change_ttl(&mut self, key: &[u8], ttl: Option<Duration>) -> Option<bool> {
+    pub(crate) fn change_ttl(
+        &mut self,
+        key: &[u8],
+        ttl: Option<Duration>,
+    ) -> Result<bool, WriteError> {
         if ttl == Some(Duration::ZERO) {
-            return Some(self.delete(key));
+            return Ok(self.delete(key));
         }
         let now = Instant::now();
         let deadline = match ttl {
-            Some(t) => Some(now.checked_add(t)?),
+            Some(t) => Some(now.checked_add(t).ok_or(WriteError::InvalidExpiration)?),
             None => None,
         };
-        let Some(entry) = self.entries.get_mut(key).filter(|e| e.live(now)) else {
-            return Some(false);
+        let Some(entry) = self.entries.get(key).filter(|e| e.live(now)) else {
+            return Ok(false);
         };
+        if entry.deadline.is_none() && deadline.is_none() {
+            return Ok(false);
+        }
+        let projected = self.admit(key, entry.value.len(), deadline.is_some(), now)?;
+        let entry = self.entries.get_mut(key).expect("live at admission");
         if let Some(old) = entry.deadline {
             self.wheel.cancel(old, key);
-        } else if deadline.is_none() {
-            return Some(false);
         }
         entry.deadline = deadline;
         if let Some(at) = deadline {
             self.wheel.schedule(at, key);
         }
-        Some(true)
+        debug_assert_eq!(self.memory_usage().accounted_bytes, projected);
+        Ok(true)
     }
 
     /// Redis sentinel values distinguish a missing key from a persistent one.
@@ -177,7 +193,10 @@ impl Shard {
     }
 
     pub(crate) fn reclaim(&mut self) -> usize {
-        self.wheel.advance(Instant::now(), BATCH, |at, key| {
+        self.reclaim_at(Instant::now())
+    }
+    fn reclaim_at(&mut self, now: Instant) -> usize {
+        self.wheel.advance(now, BATCH, |at, key| {
             if self
                 .entries
                 .get(key)
@@ -206,7 +225,7 @@ mod tests {
     fn reads_inserted_value_and_reports_missing_keys() {
         let mut shard = Shard::new();
         assert!(shard.is_empty());
-        shard.set(b"key", b"value");
+        shard.set(b"key", b"value").unwrap();
         assert_eq!(shard.get(b"key").unwrap().as_ref(), b"value");
         assert!(shard.exists(b"key"));
         assert_eq!(shard.get(b"missing"), None);
@@ -216,9 +235,9 @@ mod tests {
     #[test]
     fn overwrite_keeps_key_allocation_and_count() {
         let mut shard = Shard::new();
-        shard.set(b"k", b"first");
+        shard.set(b"k", b"first").unwrap();
         let original = shard.entries.keys().next().unwrap().as_ptr();
-        shard.set(b"k", b"second");
+        shard.set(b"k", b"second").unwrap();
         assert_eq!(shard.entries.keys().next().unwrap().as_ptr(), original);
         assert_eq!(shard.len(), 1);
         assert_eq!(shard.get(b"k").unwrap().as_ref(), b"second");
@@ -227,8 +246,8 @@ mod tests {
     #[test]
     fn delete_changes_count_only_for_present_keys() {
         let mut shard = Shard::new();
-        shard.set(b"a", b"1");
-        shard.set(b"b", b"2");
+        shard.set(b"a", b"1").unwrap();
+        shard.set(b"b", b"2").unwrap();
         assert_eq!(shard.len(), 2);
         assert!(shard.delete(b"a"));
         assert!(!shard.delete(b"a"));
@@ -243,7 +262,7 @@ mod tests {
         let mut shard = Shard::new();
         let mut buffer = vec![0; 65536];
         buffer[..4].copy_from_slice(&[255, 0, 0, 254]);
-        shard.set(&buffer[..2], &buffer[2..4]);
+        shard.set(&buffer[..2], &buffer[2..4]).unwrap();
         buffer.fill(1);
         assert_eq!(shard.get(&[255, 0]).unwrap().as_ref(), &[0, 254]);
         assert!(!shard.exists(&[255]));
@@ -252,7 +271,7 @@ mod tests {
     #[test]
     fn empty_key_and_value_are_present() {
         let mut shard = Shard::new();
-        shard.set(b"", b"");
+        shard.set(b"", b"").unwrap();
         assert!(shard.exists(b""));
         assert!(shard.get(b"").unwrap().is_empty());
         assert!(!shard.is_empty());
@@ -262,7 +281,7 @@ mod tests {
     fn preserves_large_web_content() {
         let mut shard = Shard::new();
         let page = b"<p>BeeCache</p>\n".repeat(65536);
-        shard.set(b"/index.html", &page);
+        shard.set(b"/index.html", &page).unwrap();
         assert_eq!(shard.get(b"/index.html").unwrap().as_ref(), page);
     }
 
@@ -270,9 +289,9 @@ mod tests {
     fn shards_own_independent_entries() {
         let mut first = Shard::new();
         let mut second = Shard::new();
-        first.set(b"k", b"a");
+        first.set(b"k", b"a").unwrap();
         assert!(!second.exists(b"k"));
-        second.set(b"k", b"b");
+        second.set(b"k", b"b").unwrap();
         assert!(first.delete(b"k"));
         assert_eq!(second.get(b"k").unwrap().as_ref(), b"b");
     }
@@ -296,36 +315,33 @@ mod expiration_tests {
             let initial = s.memory_usage();
             assert_eq!(
                 s.set_with_options(key, v.clone(), IfPresent, ttl),
-                Some(false)
+                Ok(false)
             );
             assert_eq!(s.memory_usage(), initial);
-            assert_eq!(
-                s.set_with_options(key, v.clone(), IfAbsent, ttl),
-                Some(true)
-            );
+            assert_eq!(s.set_with_options(key, v.clone(), IfAbsent, ttl), Ok(true));
             verify(&s);
             let live = s.memory_usage();
             assert_eq!(live.events, 1);
             assert_eq!(
                 s.set_with_options(key, Bytes::new(), IfAbsent, None),
-                Some(false)
+                Ok(false)
             );
             assert_eq!(
                 s.set_with_options(key, Bytes::new(), IfPresent, Some(Duration::ZERO)),
-                None
+                Err(WriteError::InvalidExpiration)
             );
             assert_eq!(s.memory_usage(), live);
             for i in 1..=64 {
-                assert_eq!(s.change_ttl(key, Some(tick * i)), Some(true));
+                assert_eq!(s.change_ttl(key, Some(tick * i)), Ok(true));
                 verify(&s);
                 assert_eq!(s.memory_usage(), live);
             }
-            assert_eq!(s.change_ttl(key, None), Some(true));
+            assert_eq!(s.change_ttl(key, None), Ok(true));
             verify(&s);
             assert_eq!(s.memory_usage().events, 0);
             assert_eq!(
                 s.set_with_options(key, Bytes::new(), IfPresent, ttl),
-                Some(true)
+                Ok(true)
             );
             verify(&s);
             let before = s.memory_usage();
@@ -333,12 +349,12 @@ mod expiration_tests {
             assert!(!s.exists(key));
             assert_eq!(
                 s.set_with_options(key, v.clone(), IfPresent, None),
-                Some(false)
+                Ok(false)
             );
-            assert_eq!(s.change_ttl(key, None), Some(false));
+            assert_eq!(s.change_ttl(key, None), Ok(false));
             assert_eq!(s.memory_usage(), before);
             verify(&s);
-            assert_eq!(s.set_with_options(key, v, IfAbsent, ttl), Some(true));
+            assert_eq!(s.set_with_options(key, v, IfAbsent, ttl), Ok(true));
             verify(&s);
             assert_eq!(s.reclaim(), 0);
             advance(tick).await;
@@ -346,11 +362,11 @@ mod expiration_tests {
             assert_eq!(s.reclaim(), 0);
             verify(&s);
             assert!(s.is_empty());
-            s.set(key, b"x");
+            s.set(key, b"x").unwrap();
             s.change_ttl(key, ttl).unwrap();
-            assert_eq!(s.change_ttl(key, Some(Duration::ZERO)), Some(true));
+            assert_eq!(s.change_ttl(key, Some(Duration::ZERO)), Ok(true));
             verify(&s);
-            s.set(key, b"x");
+            s.set(key, b"x").unwrap();
             s.change_ttl(key, ttl).unwrap();
             advance(tick).await;
             assert!(!s.delete(key));
@@ -362,7 +378,7 @@ mod expiration_tests {
     fn accounting_retires_only_existing_events() {
         paused(async {
             let mut s = Shard::new();
-            s.set(b"k", b"replacement");
+            s.set(b"k", b"replacement").unwrap();
             let before = s.memory_usage();
             let at = Instant::now() + DEFAULT_TICK;
             for _ in 0..2 {
@@ -399,18 +415,18 @@ mod expiration_tests {
             let ttl = Some(Duration::from_millis(100));
             assert_eq!(
                 s.set_with_options(key, old.clone(), IfPresent, ttl),
-                Some(false)
+                Ok(false)
             );
             assert!(s.is_empty());
             assert_eq!(s.wheel.len(), 0);
             assert_eq!(
                 s.set_with_options(key, old.clone(), IfAbsent, ttl),
-                Some(true)
+                Ok(true)
             );
             advance(Duration::from_millis(99)).await;
             assert_eq!(
                 s.set_with_options(key, new.clone(), IfAbsent, ttl),
-                Some(false)
+                Ok(false)
             );
             assert_eq!(s.get(key), Some(&old));
             assert_eq!(s.ttl(key, true), 1);
@@ -419,11 +435,11 @@ mod expiration_tests {
             assert_eq!(s.len(), 1);
             assert_eq!(
                 s.set_with_options(key, new.clone(), IfPresent, ttl),
-                Some(false)
+                Ok(false)
             );
             assert_eq!(
                 s.set_with_options(key, new.clone(), IfAbsent, ttl),
-                Some(true)
+                Ok(true)
             );
             assert_eq!(s.wheel.len(), 1);
             s.reclaim();
@@ -431,7 +447,7 @@ mod expiration_tests {
             assert_eq!(s.ttl(key, true), 100);
             assert_eq!(
                 s.set_with_options(key, old.clone(), IfPresent, None),
-                Some(true)
+                Ok(true)
             );
             assert_eq!(s.wheel.len(), 0);
             advance(Duration::from_millis(100)).await;
@@ -465,13 +481,10 @@ mod expiration_tests {
             assert!(!s.exists(b"a"));
             assert!(s.get(b"a").is_none());
             assert_eq!(s.ttl(b"a", true), -2);
-            assert_eq!(s.change_ttl(b"a", None), Some(false));
-            assert_eq!(
-                s.change_ttl(b"a", Some(Duration::from_secs(1))),
-                Some(false)
-            );
+            assert_eq!(s.change_ttl(b"a", None), Ok(false));
+            assert_eq!(s.change_ttl(b"a", Some(Duration::from_secs(1))), Ok(false));
             assert!(!s.delete(b"b"));
-            s.set(b"a", b"new");
+            s.set(b"a", b"new").unwrap();
             s.reclaim();
             assert_eq!(s.get(b"a").unwrap(), &b"new"[..]);
             assert_eq!(s.wheel.len(), 0);
@@ -488,14 +501,11 @@ mod expiration_tests {
                     .unwrap();
             }
             for t in 11..=1000 {
-                assert_eq!(
-                    s.change_ttl(b"a", Some(Duration::from_millis(t))),
-                    Some(true)
-                );
+                assert_eq!(s.change_ttl(b"a", Some(Duration::from_millis(t))), Ok(true));
                 assert_eq!(s.wheel.len(), 4);
             }
-            assert_eq!(s.change_ttl(b"b", None), Some(true));
-            s.set(b"c", b"new");
+            assert_eq!(s.change_ttl(b"b", None), Ok(true));
+            s.set(b"c", b"new").unwrap();
             assert!(s.delete(b"d"));
             assert_eq!(s.wheel.len(), 1);
             advance(short).await;
@@ -503,7 +513,7 @@ mod expiration_tests {
             assert_eq!(s.ttl(b"a", true), 990);
             assert_eq!(s.ttl(b"b", true), -1);
             assert_eq!(s.ttl(b"c", true), -1);
-            assert_eq!(s.change_ttl(b"a", Some(short)), Some(true));
+            assert_eq!(s.change_ttl(b"a", Some(short)), Ok(true));
             advance(short).await;
             assert_eq!(s.reclaim(), 1);
             assert_eq!(s.len(), 2);

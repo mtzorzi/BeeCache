@@ -85,7 +85,9 @@ impl Wheel {
         // After a long pause one full revolution covers every overdue slot.
         self.cursor = self.cursor.max(current.saturating_sub(SLOTS as u128 - 1));
         let mut processed = 0;
-        while self.cursor <= current && processed < budget {
+        // A deadline in the unfinished tick can already be due under pressure.
+        // Inspect that bucket without advancing past its future events.
+        while self.cursor <= current + 1 && processed < budget {
             let bucket = &mut self.slots[self.cursor as usize % SLOTS];
             if bucket.first().is_some_and(|(at, _)| *at <= now) {
                 if let Some((at, key)) = bucket.pop_first() {
@@ -93,6 +95,8 @@ impl Wheel {
                     remove(at, &key);
                     processed += 1;
                 }
+            } else if self.cursor > current {
+                break;
             } else {
                 self.cursor += 1;
             }
@@ -104,4 +108,8 @@ impl Wheel {
     pub(super) fn len(&self) -> usize {
         self.slots.iter().map(Bucket::len).sum()
     }
+}
+
+pub(super) fn event_bytes(key_len: usize) -> usize {
+    size_of::<(Instant, Box<[u8]>)>() + key_len
 }

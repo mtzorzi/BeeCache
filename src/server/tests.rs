@@ -2,6 +2,16 @@ use super::*;
 use beecache::engine::Engine;
 use std::time::Duration;
 fn exchange(commands: &[&[&[u8]]], tail: &[u8], expected: &[u8]) {
+    exchange_on(Engine::start(2, 1).unwrap(), commands, tail, expected, 1);
+}
+
+fn exchange_on(
+    engine: Engine,
+    commands: &[&[&[u8]]],
+    tail: &[u8],
+    expected: &[u8],
+    connections: usize,
+) {
     let mut input = Vec::new();
     for args in commands {
         input.extend(format!("*{}\r\n", args.len()).as_bytes());
@@ -12,7 +22,7 @@ fn exchange(commands: &[&[&[u8]]], tail: &[u8], expected: &[u8]) {
         }
     }
     input.extend(tail);
-    let engine = Engine::start(2, 1).unwrap();
+
     tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -24,12 +34,14 @@ fn exchange(commands: &[&[&[u8]]], tail: &[u8], expected: &[u8]) {
                     .listen(([127, 0, 0, 1], 0).into(), 1, handle)
                     .await
                     .unwrap();
-                let mut socket = TcpStream::connect(listener.address).await.unwrap();
-                socket.write_all(&input).await.unwrap();
-                socket.shutdown().await.unwrap();
-                let mut actual = Vec::new();
-                socket.read_to_end(&mut actual).await.unwrap();
-                assert_eq!(actual, expected);
+                for _ in 0..connections {
+                    let mut socket = TcpStream::connect(listener.address).await.unwrap();
+                    socket.write_all(&input).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                    let mut actual = Vec::new();
+                    socket.read_to_end(&mut actual).await.unwrap();
+                    assert_eq!(actual, expected);
+                }
                 engine.shutdown().await.unwrap();
             })
             .await
@@ -154,5 +166,38 @@ fn invalid_options_do_not_write_or_close_connection() {
         b"+OK\r\n-ERR syntax error\r\n-ERR syntax error\r\n-ERR syntax error\r\n\
           -ERR syntax error\r\n-ERR syntax error\r\n-ERR invalid expire time in 'set' command\r\n\
           $1\r\nv\r\n:1\r\n+PONG\r\n",
+    );
+}
+
+#[test]
+fn budget_oom_keeps_local_and_routed_pipelines_alive() {
+    use beecache::storage::{DEFAULT_TICK, Shard};
+    let mut s = Shard::new();
+    s.set(b"k", b"v").unwrap();
+    let engine =
+        Engine::start_with_budget(2, 1, DEFAULT_TICK, 2 * s.memory_usage().accounted_bytes)
+            .unwrap();
+    // Two consecutive connections on alternating workers exercise both paths for k.
+    exchange_on(
+        engine,
+        &[
+            &[b"SET", b"k", b"v"],
+            &[b"SET", b"k", b"large", b"NX"],
+            &[b"SET", b"k", b"large", b"XX"],
+            &[b"EXPIRE", b"k", b"60"],
+            &[b"GET", b"k"],
+            &[b"TTL", b"k"],
+            &[b"DEL", b"k"],
+            &[b"PING"],
+        ],
+        b"",
+        concat!(
+            "+OK\r\n$-1\r\n",
+            "-OOM command not allowed when used memory > 'maxmemory'.\r\n",
+            "-OOM command not allowed when used memory > 'maxmemory'.\r\n",
+            "$1\r\nv\r\n:-1\r\n:1\r\n+PONG\r\n"
+        )
+        .as_bytes(),
+        2,
     );
 }

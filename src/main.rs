@@ -18,7 +18,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => beecache::storage::DEFAULT_TICK,
         Err(err) => return Err(err.into()),
     };
-    let engine = Engine::start_with_tick(2, 256, tick)?;
+    let total = match std::env::var("BEECACHE_STORAGE_BYTES") {
+        Ok(value) => value.parse::<usize>()?,
+        Err(std::env::VarError::NotPresent) => beecache::storage::DEFAULT_STORAGE_BYTES,
+        Err(err) => return Err(err.into()),
+    };
+    let engine = Engine::start_with_budget(2, 256, tick, total)?;
     runtime.block_on(async {
         let result = run(&engine, port).await;
         engine.shutdown().await?;

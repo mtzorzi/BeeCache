@@ -28,6 +28,7 @@ flowchart TD
 | Sequential dispatch | [server](../../src/server.rs) | [pipeline tests](../../src/server/tests.rs) | 002, 008 |
 | Routing and bounded admission | [Client and Router](../../src/engine.rs) | [shutdown tests](../../src/engine/tests.rs) | 003, 008 |
 | Binary entry ownership | [Shard and tests](../../src/storage.rs) | borrowed reads, owned writes | 004 |
+| Noeviction | [Owner admission](../../src/storage/budget.rs), [configuration](../../src/main.rs) | `cargo test --locked budget` | 003, 004, 005, 006, 007 |
 | Physical shard usage | [Accounting](../../src/storage/accounting.rs), [model](MEMORY.md) | `cargo test --locked accounting` | 003, 004, 005, 006, 007 |
 | Expiration | [Shard](../../src/storage.rs), [wheel](../../src/storage/wheel.rs) | [worker timers](../../src/engine/tests.rs), [protocol](../../src/server/tests.rs) | 002, 004, 006 |
 | Engineering checks | [local gate](../../scripts/check-local.sh), [security](../../scripts/security.sh), [policy](../../deny.toml) | [harness](../development/HARNESS.md) | 000, 011 |
@@ -61,6 +62,15 @@ one [Set command](../../src/engine.rs) to the owner. The
 condition and the new deadline. No await separates the entry check from
 replacement. A miss leaves the entry and its timing wheel event unchanged.
 
+## Storage admission
+
+The engine divides the configured total before starting workers. The owner
+checks the condition and [projected charge](MEMORY.md) at one instant.
+Pressure permits one wheel batch and one retry. Local Session and queued
+Client calls surface the same OutOfMemory error. Dispatch writes an OOM
+reply and continues processing the connection. Queue permits and storage
+bytes are independent.
+
 ## Expiration
 
 The owner computes relative deadlines at execution. Both Session and Client
@@ -80,4 +90,4 @@ its inbox and drains admitted storage commands. Dropping a reply receiver
 cannot undo an admitted write. Engine::shutdown joins threads on a blocking
 task. LocalSet teardown can cancel open handlers before replies reach peers.
 Queue capacity limits messages, not total bytes or waiting clients. Storage
-has no eviction or global memory budget. See the [review guide](PRINCIPLES.md).
+uses fixed local budgets and never evicts live rows. See the [review guide](PRINCIPLES.md).

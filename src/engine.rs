@@ -19,12 +19,14 @@ use tokio::{
 };
 
 pub use crate::storage::SetCondition;
-use crate::storage::{DEFAULT_TICK, Shard};
+use crate::storage::{DEFAULT_STORAGE_BYTES, DEFAULT_TICK, Shard, WriteError};
 use std::time::Duration;
 
 #[derive(Debug)]
 pub enum Error {
     InvalidWorkers,
+    InvalidBudget,
+    OutOfMemory,
     InvalidExpiration,
     InvalidCapacity,
     Startup(io::Error),
@@ -37,6 +39,8 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidExpiration => f.write_str("invalid expiration or tick duration"),
+            Self::InvalidBudget => f.write_str("storage budget below minimum shard cost"),
+            Self::OutOfMemory => f.write_str("storage memory exhausted"),
             Self::InvalidWorkers => f.write_str("invalid worker count"),
             Self::InvalidCapacity => f.write_str("invalid queue capacity"),
             Self::Startup(e) => write!(f, "worker startup failed: {e}"),
@@ -48,18 +52,31 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+impl From<WriteError> for Error {
+    fn from(e: WriteError) -> Self {
+        match e {
+            WriteError::InvalidExpiration => Self::InvalidExpiration,
+            WriteError::OutOfMemory => Self::OutOfMemory,
+        }
+    }
+}
+
 enum Command {
     Set(
         Bytes,
         Bytes,
         SetCondition,
         Option<Duration>,
-        oneshot::Sender<Option<bool>>,
+        oneshot::Sender<Result<bool, WriteError>>,
     ),
     Get(Bytes, oneshot::Sender<Option<Bytes>>),
     Del(Bytes, oneshot::Sender<bool>),
     Exists(Bytes, oneshot::Sender<bool>),
-    ChangeTtl(Bytes, Option<Duration>, oneshot::Sender<Option<bool>>),
+    ChangeTtl(
+        Bytes,
+        Option<Duration>,
+        oneshot::Sender<Result<bool, WriteError>>,
+    ),
     Ttl(Bytes, bool, oneshot::Sender<i64>),
     Launch(Box<dyn FnOnce(Rc<RefCell<Shard>>) + Send>),
     Wake,
@@ -200,14 +217,14 @@ impl Client {
     ) -> Result<bool, Error> {
         self.request(key, |k, tx| Command::Set(k, value, condition, ttl, tx))
             .await?
-            .ok_or(Error::InvalidExpiration)
+            .map_err(Error::from)
     }
 
     /// None persists a key. Zero deletes it immediately.
     pub async fn change_ttl(&self, key: Bytes, ttl: Option<Duration>) -> Result<bool, Error> {
         self.request(key, |k, tx| Command::ChangeTtl(k, ttl, tx))
             .await?
-            .ok_or(Error::InvalidExpiration)
+            .map_err(Error::from)
     }
     /// Return seconds or milliseconds, -1 for persistent and -2 for absent.
     pub async fn ttl(&self, key: Bytes, millis: bool) -> Result<i64, Error> {
@@ -224,8 +241,10 @@ impl Client {
     }
 }
 
-async fn serve(mut rx: Inbox, tick: Duration) {
-    let shard = Rc::new(RefCell::new(Shard::with_tick(tick)));
+async fn serve(mut rx: Inbox, tick: Duration, budget: usize) {
+    let shard = Rc::new(RefCell::new(
+        Shard::configured(tick, budget).expect("validated shard budget"),
+    ));
     let local = shard.clone();
     let cleanup = tokio::task::spawn_local(async move {
         let mut timer = tokio::time::interval(tick);
@@ -270,14 +289,27 @@ impl Engine {
 
     /// Active cleanup cadence. Logical expiration is independent of this interval.
     pub fn start_with_tick(workers: usize, capacity: usize, tick: Duration) -> Result<Self, Error> {
+        Self::start_with_budget(workers, capacity, tick, DEFAULT_STORAGE_BYTES)
+    }
+
+    /// Divide a fixed total storage budget across owners in index order.
+    pub fn start_with_budget(
+        workers: usize,
+        capacity: usize,
+        tick: Duration,
+        total: usize,
+    ) -> Result<Self, Error> {
         if !(Duration::from_millis(1)..=Duration::from_secs(60)).contains(&tick) {
             return Err(Error::InvalidExpiration);
         }
-        if workers == 0 {
+        if workers == 0 || workers > isize::MAX as usize / size_of::<Queue>() {
             return Err(Error::InvalidWorkers);
         }
         if capacity == 0 || capacity >= Semaphore::MAX_PERMITS {
             return Err(Error::InvalidCapacity);
+        }
+        if Shard::with_budget(total / workers).is_none() {
+            return Err(Error::InvalidBudget);
         }
         let closed = Arc::new(AtomicBool::new(false));
         let mut queues = Vec::new();
@@ -289,6 +321,7 @@ impl Engine {
             .try_reserve_exact(workers)
             .map_err(|_| Error::InvalidWorkers)?;
         for id in 0..workers {
+            let budget = total / workers + usize::from(id < total % workers);
             let (tx, rx) = Queue::new(capacity);
 
             let (ready, started) = std::sync::mpsc::sync_channel(1);
@@ -302,7 +335,8 @@ impl Engine {
                     {
                         Ok(runtime) => {
                             if ready.send(Ok(())).is_ok() {
-                                tokio::task::LocalSet::new().block_on(&runtime, serve(rx, tick));
+                                tokio::task::LocalSet::new()
+                                    .block_on(&runtime, serve(rx, tick, budget));
                             }
                         }
                         Err(err) => {
