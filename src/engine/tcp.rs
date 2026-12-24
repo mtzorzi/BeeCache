@@ -59,7 +59,7 @@ impl Session {
             self.shard
                 .borrow_mut()
                 .set_with_options(&key, value, condition, ttl)
-                .ok_or(Error::InvalidExpiration)
+                .map_err(Error::from)
         } else {
             self.client
                 .set_with_options(key, value, condition, ttl)
@@ -72,7 +72,7 @@ impl Session {
             self.shard
                 .borrow_mut()
                 .change_ttl(&key, ttl)
-                .ok_or(Error::InvalidExpiration)
+                .map_err(Error::from)
         } else {
             self.client.change_ttl(key, ttl).await
         }

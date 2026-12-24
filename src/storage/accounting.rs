@@ -151,19 +151,19 @@ mod tests {
         verify(&s);
         assert_eq!(empty.map_bytes, 0);
         assert!(empty.wheel_slot_bytes > 0);
-        s.set(b"", b"");
+        s.set(b"", b"").unwrap();
         verify(&s);
         let small = s.memory_usage();
         for i in 0..200u16 {
             let key = i.to_le_bytes();
             for value in [&[0, 255][..], &[1; 1024], &[]] {
-                s.set(&key, value);
+                s.set(&key, value).unwrap();
                 verify(&s);
             }
         }
         assert!(s.memory_usage().map_bytes > small.map_bytes);
         assert!(s.memory_usage().map_capacity > small.map_capacity);
-        s.set(b"", &vec![255; 1 << 20]);
+        s.set(b"", &vec![255; 1 << 20]).unwrap();
         verify(&s);
         assert_eq!(s.memory_usage().value_bytes, 1 << 20);
         for i in 0..200u16 {

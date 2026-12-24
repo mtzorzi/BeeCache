@@ -35,7 +35,7 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 - [x] Task 008.03 — [Container Supply Chain Security](docs/plans/008.03-container-security.md).
 - [ ] Task 009 — [Conditional SET](docs/plans/009-conditional-set.md) with NX and XX, including EX/PX.
 - [ ] Task 010 — [Memory Accounting](docs/plans/010-memory-accounting.md). Track per-shard usage.
-- [ ] Task 011 — Memory Budgets and Noeviction. Enforce per-shard budgets.
+- [ ] Task 011 — [Memory Budgets and Noeviction](docs/plans/011-memory-budgets.md). Enforce per-shard budgets.
 - [ ] Task 012 — SIEVE Eviction.
 - [ ] Task 013 — Exact LRU Eviction per shard.
 - [ ] Task 014 — Pipelining and multi-key operations. Specify and test cross-shard semantics before enabling multi-key commands.

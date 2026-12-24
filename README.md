@@ -20,8 +20,20 @@ BeeCache is an independent open-source engineering project to build a high-perfo
 
 The loopback server supports RESP2 PING, SET, GET, DEL, EXISTS, EXPIRE, TTL,
 PTTL and PERSIST. Key commands operate on one key. Use synthetic data for
-local development. Authentication, persistence and storage memory limits
-are still pending.
+local development. Authentication and persistence are still pending.
+
+### Storage budget
+
+Set BEECACHE_STORAGE_BYTES to the total storage budget in decimal bytes.
+For example, `BEECACHE_STORAGE_BYTES=33554432 cargo run --locked --release`
+gives each of the two workers 16 MiB. The temporary default is 64 MiB total.
+A missing variable selects the default. Malformed, overflowing or insufficient
+values fail startup. The budget includes empty shard overhead.
+
+Noeviction rejects over-budget SET or EXPIRE with a RESP2 OOM error and
+keeps the connection usable. Failed NX/XX conditions still return null.
+No live keys are evicted. Read the [storage model](docs/architecture/MEMORY.md)
+before sizing a deployment. Process memory can exceed this budget.
 
 ### Conditional SET
 

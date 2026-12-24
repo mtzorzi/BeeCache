@@ -40,18 +40,20 @@ pub async fn handle(mut socket: TcpStream, mut session: Session) {
             };
             out.clear();
             if let Err(err) = execute(&mut session, &args, &mut out).await {
-                if matches!(err, Error::InvalidExpiration) {
-                    if socket
-                        .write_all(b"-ERR invalid expire time\r\n")
-                        .await
-                        .is_err()
-                    {
+                let message: &[u8] = match err {
+                    Error::InvalidExpiration => b"-ERR invalid expire time\r\n",
+                    Error::OutOfMemory => {
+                        b"-OOM command not allowed when used memory > 'maxmemory'.\r\n"
+                    }
+                    _ => {
+                        let _ = socket.write_all(b"-ERR engine unavailable\r\n").await;
                         return;
                     }
-                    continue;
+                };
+                if socket.write_all(message).await.is_err() {
+                    return;
                 }
-                let _ = socket.write_all(b"-ERR engine unavailable\r\n").await;
-                return;
+                continue;
             }
             if socket.write_all(&out).await.is_err() {
                 return;

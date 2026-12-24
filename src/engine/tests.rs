@@ -129,7 +129,7 @@ fn full_queue_suspends_then_resumes() {
         drop(slot);
         cmd.execute(&mut Shard::new());
         assert!(!first.await.unwrap());
-        let worker = tokio::task::spawn_local(serve(rx, DEFAULT_TICK));
+        let worker = tokio::task::spawn_local(serve(rx, DEFAULT_TICK, DEFAULT_STORAGE_BYTES));
         assert_eq!(read.await.unwrap(), None);
         c.0.close();
         worker.await.unwrap();
@@ -147,7 +147,7 @@ fn shutdown_drains_accepted_commands_and_rejects_waiters() {
         assert_eq!(rx.len(), 1);
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         c.0.close();
-        serve(rx, DEFAULT_TICK).await;
+        serve(rx, DEFAULT_TICK, DEFAULT_STORAGE_BYTES).await;
         write.await.unwrap();
         assert!(matches!(waiting.await, Err(Error::Closed)));
     });
@@ -358,7 +358,8 @@ fn idle_worker_reclaims_without_reads() {
     run(async {
         tokio::time::pause();
         let (c, rx) = paused();
-        let worker = tokio::task::spawn_local(serve(rx, Duration::from_millis(5)));
+        let worker =
+            tokio::task::spawn_local(serve(rx, Duration::from_millis(5), DEFAULT_STORAGE_BYTES));
         c.set_expiring(Bytes::new(), Bytes::new(), Duration::from_millis(20))
             .await
             .unwrap();
@@ -392,7 +393,7 @@ fn measure_reclamation_lag() {
             for ms in [5, 10, 20] {
                 let (c, rx) = paused();
                 let tick = Duration::from_millis(ms);
-                let worker = tokio::task::spawn_local(serve(rx, tick));
+                let worker = tokio::task::spawn_local(serve(rx, tick, DEFAULT_STORAGE_BYTES));
                 let (tx, ready) = oneshot::channel();
                 c.enqueue(
                     0,
@@ -470,5 +471,63 @@ fn exactly_one_concurrent_nx_wins() {
             );
             engine.shutdown().await.unwrap();
         }
+    });
+}
+
+#[test]
+fn budget_validates_minimum_per_owner() {
+    let min = Shard::new().memory_usage().accounted_bytes;
+    for total in [0, 2 * min - 1] {
+        assert!(matches!(
+            Engine::start_with_budget(2, 1, DEFAULT_TICK, total),
+            Err(Error::InvalidBudget)
+        ));
+    }
+}
+
+#[test]
+fn budget_isolated_concurrent_owners_and_remainder() {
+    run(async {
+        let mut probe = Shard::new();
+        probe.set(&[0; 4], b"a").unwrap();
+        let per = probe.memory_usage().accounted_bytes;
+        let engine = Engine::start_with_budget(2, 2, DEFAULT_TICK, 2 * per + 1).unwrap();
+        let c = engine.client();
+        let keys = |owner| {
+            (0..)
+                .map(|i: u32| Bytes::copy_from_slice(&i.to_le_bytes()))
+                .filter(|k| c.0.owner(k) == owner)
+                .take(8)
+                .collect::<Vec<_>>()
+        };
+        let a = keys(0);
+        let b = keys(1);
+        assert!(matches!(
+            c.set(b[0].clone(), Bytes::from_static(b"ab")).await,
+            Err(Error::OutOfMemory)
+        ));
+        let mut jobs = JoinSet::new();
+        for key in b {
+            let client = c.clone();
+            jobs.spawn(async move { client.set(key, Bytes::from_static(b"a")).await });
+        }
+        let mut accepted = 0;
+        while let Some(job) = jobs.join_next().await {
+            match job.unwrap() {
+                Ok(()) => accepted += 1,
+                Err(Error::OutOfMemory) => (),
+                other => panic!("unexpected result {other:?}"),
+            }
+        }
+        assert_eq!(accepted, 1);
+        c.set(a[0].clone(), Bytes::from_static(b"ab"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            c.change_ttl(a[0].clone(), Some(DEFAULT_TICK)).await,
+            Err(Error::OutOfMemory)
+        ));
+        assert_eq!(c.ttl(a[0].clone(), true).await.unwrap(), -1);
+        engine.shutdown().await.unwrap();
     });
 }
