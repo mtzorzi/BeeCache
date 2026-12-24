@@ -1,4 +1,7 @@
 //! Binary in-memory storage for a single worker.
+mod accounting;
+pub use accounting::MemoryUsage;
+use accounting::{Payload, add, sub};
 mod wheel;
 use bytes::Bytes;
 use hashbrown::{HashMap, hash_map::EntryRef};
@@ -31,6 +34,7 @@ impl Entry {
 /// An independent collection of binary entries with no capacity limit enforced.
 pub struct Shard {
     entries: HashMap<Box<[u8]>, Entry, RandomState>,
+    payload: Payload,
     wheel: Wheel,
 }
 
@@ -48,17 +52,13 @@ impl Shard {
     pub(crate) fn with_tick(tick: Duration) -> Self {
         Self {
             entries: HashMap::with_hasher(RandomState::new()),
+            payload: Payload::default(),
             wheel: Wheel::new(tick),
         }
     }
 
     pub fn set(&mut self, key: &[u8], value: &[u8]) {
-        let _ = self.set_with_options(
-            key,
-            Bytes::copy_from_slice(value),
-            SetCondition::Always,
-            None,
-        );
+        let _ = self.write(key, value, SetCondition::Always, None);
     }
 
     /// None means invalid expiration. Some(false) leaves the entry and wheel intact.
@@ -69,13 +69,27 @@ impl Shard {
         condition: SetCondition,
         ttl: Option<Duration>,
     ) -> Option<bool> {
+        self.write(key, &value, condition, ttl)
+    }
+
+    fn write(
+        &mut self,
+        key: &[u8],
+        value: &[u8],
+        condition: SetCondition,
+        ttl: Option<Duration>,
+    ) -> Option<bool> {
         let now = Instant::now();
         let deadline = match ttl {
             Some(Duration::ZERO) => return None,
             Some(t) => Some(now.checked_add(t)?),
             None => None,
         };
-        let item = Entry { value, deadline };
+        // A caller's Bytes may be a tiny slice of an arbitrarily large buffer.
+        let item = || Entry {
+            value: Bytes::copy_from_slice(value),
+            deadline,
+        };
         match self.entries.entry_ref(key) {
             EntryRef::Occupied(mut entry) => {
                 let live = entry.get().live(now);
@@ -84,7 +98,9 @@ impl Shard {
                 {
                     return Some(false);
                 }
-                if let Some(old) = entry.insert(item).deadline {
+                let replaced = entry.insert(item());
+                self.payload.values = sub(self.payload.values, replaced.value.len());
+                if let Some(old) = replaced.deadline {
                     self.wheel.cancel(old, key);
                 }
             }
@@ -92,9 +108,11 @@ impl Shard {
                 if condition == SetCondition::IfPresent {
                     return Some(false);
                 }
-                entry.insert_with_key(Box::from(key), item);
+                entry.insert_with_key(Box::from(key), item());
+                self.payload.keys = add(self.payload.keys, key.len());
             }
         }
+        self.payload.values = add(self.payload.values, value.len());
         if let Some(at) = deadline {
             self.wheel.schedule(at, key);
         }
@@ -114,6 +132,7 @@ impl Shard {
         let Some(old) = self.entries.remove(key) else {
             return false;
         };
+        self.payload.remove(key, &old);
         let live = old.live(Instant::now());
         if let Some(at) = old.deadline {
             self.wheel.cancel(at, key);
@@ -164,7 +183,8 @@ impl Shard {
                 .get(key)
                 .is_some_and(|entry| entry.deadline == Some(at))
             {
-                self.entries.remove(key);
+                let old = self.entries.remove(key).expect("matched deadline");
+                self.payload.remove(key, &old);
             }
         })
     }
@@ -260,8 +280,105 @@ mod tests {
 
 #[cfg(test)]
 mod expiration_tests {
+    use super::accounting::verify;
     use super::*;
     use tokio::time::advance;
+
+    #[test]
+    fn accounting_across_deadlines() {
+        use SetCondition::{IfAbsent, IfPresent};
+        paused(async {
+            let mut s = Shard::new();
+            let key = b"binary\x00\xff";
+            let tick = Duration::from_millis(10);
+            let ttl = Some(tick);
+            let v = Bytes::from_static(b"old");
+            let initial = s.memory_usage();
+            assert_eq!(
+                s.set_with_options(key, v.clone(), IfPresent, ttl),
+                Some(false)
+            );
+            assert_eq!(s.memory_usage(), initial);
+            assert_eq!(
+                s.set_with_options(key, v.clone(), IfAbsent, ttl),
+                Some(true)
+            );
+            verify(&s);
+            let live = s.memory_usage();
+            assert_eq!(live.events, 1);
+            assert_eq!(
+                s.set_with_options(key, Bytes::new(), IfAbsent, None),
+                Some(false)
+            );
+            assert_eq!(
+                s.set_with_options(key, Bytes::new(), IfPresent, Some(Duration::ZERO)),
+                None
+            );
+            assert_eq!(s.memory_usage(), live);
+            for i in 1..=64 {
+                assert_eq!(s.change_ttl(key, Some(tick * i)), Some(true));
+                verify(&s);
+                assert_eq!(s.memory_usage(), live);
+            }
+            assert_eq!(s.change_ttl(key, None), Some(true));
+            verify(&s);
+            assert_eq!(s.memory_usage().events, 0);
+            assert_eq!(
+                s.set_with_options(key, Bytes::new(), IfPresent, ttl),
+                Some(true)
+            );
+            verify(&s);
+            let before = s.memory_usage();
+            advance(tick).await;
+            assert!(!s.exists(key));
+            assert_eq!(
+                s.set_with_options(key, v.clone(), IfPresent, None),
+                Some(false)
+            );
+            assert_eq!(s.change_ttl(key, None), Some(false));
+            assert_eq!(s.memory_usage(), before);
+            verify(&s);
+            assert_eq!(s.set_with_options(key, v, IfAbsent, ttl), Some(true));
+            verify(&s);
+            assert_eq!(s.reclaim(), 0);
+            advance(tick).await;
+            assert_eq!(s.reclaim(), 1);
+            assert_eq!(s.reclaim(), 0);
+            verify(&s);
+            assert!(s.is_empty());
+            s.set(key, b"x");
+            s.change_ttl(key, ttl).unwrap();
+            assert_eq!(s.change_ttl(key, Some(Duration::ZERO)), Some(true));
+            verify(&s);
+            s.set(key, b"x");
+            s.change_ttl(key, ttl).unwrap();
+            advance(tick).await;
+            assert!(!s.delete(key));
+            verify(&s);
+        });
+    }
+
+    #[test]
+    fn accounting_retires_only_existing_events() {
+        paused(async {
+            let mut s = Shard::new();
+            s.set(b"k", b"replacement");
+            let before = s.memory_usage();
+            let at = Instant::now() + DEFAULT_TICK;
+            for _ in 0..2 {
+                s.wheel.schedule(at, b"k");
+                verify(&s);
+            }
+            assert_eq!(s.memory_usage().events, 1);
+            advance(DEFAULT_TICK).await;
+            assert_eq!(s.reclaim(), 1);
+            s.wheel.cancel(at, b"k");
+            verify(&s);
+            assert_eq!(s.memory_usage(), before);
+            assert!(s.exists(b"k"));
+        });
+    }
+
     fn paused(test: impl Future<Output = ()>) {
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -416,6 +533,7 @@ mod expiration_tests {
             .unwrap();
             advance(Duration::from_millis(1)).await;
             assert_eq!(s.reclaim(), BATCH);
+            verify(&s);
             advance(Duration::from_millis(1)).await;
             assert_eq!(s.reclaim(), 5);
             assert!(s.exists(b"long"));

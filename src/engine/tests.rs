@@ -37,7 +37,10 @@ fn binary_roundtrip_and_shutdown() {
             assert_eq!(c.get(key.clone()).await.unwrap(), None);
             c.set(key.clone(), value.clone()).await.unwrap();
             let first = c.get(key.clone()).await.unwrap().unwrap();
-            assert_eq!(first.as_ptr(), value.as_ptr());
+            // SET isolates storage from caller buffers. GET still shares the stored bytes.
+            assert_ne!(first.as_ptr(), value.as_ptr());
+            let second = c.get(key.clone()).await.unwrap().unwrap();
+            assert_eq!(first.as_ptr(), second.as_ptr());
             c.set(key.clone(), Bytes::new()).await.unwrap();
             assert!(c.exists(key.clone()).await.unwrap());
             assert_eq!(c.get(key.clone()).await.unwrap(), Some(Bytes::new()));
