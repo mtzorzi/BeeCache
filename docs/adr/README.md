@@ -27,3 +27,4 @@ decision, link the superseding ADR. Deferred records have no approved version.
 | [012](012-hybrid-storage.md) | Hybrid storage and optional persistence | Deferred | — |
 | [013](013-availability.md) | Replication and availability | Deferred | — |
 | [014](014-release-engineering.md) | Release Engineering & OCI Distribution | Accepted | v1 |
+| [015](015-kubernetes.md) | Kubernetes Deployment & Helm Distribution | Accepted | v1 |
