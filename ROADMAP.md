@@ -62,6 +62,7 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 ## Future (not part of V0.1)
 
 - Hybrid memory/SSD storage and optional crash-recoverable durability.
+- [Adaptive Memory Compression](docs/adr/016-memory-compression.md) for cache values, deferred pending safety and performance evidence.
 - [Replication and high availability](#future--distributed-beecache).
 - More protocol capabilities only when justified by real cache use cases.
 - Advanced I/O, memory layout, admission and dynamic tuning only with evidence.
