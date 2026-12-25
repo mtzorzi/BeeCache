@@ -61,6 +61,22 @@ Cargo needs dependency sources, registry metadata and the public RustSec
 database. Allow those updates when running the full gate. No scan results
 are uploaded. Use a full clone with a current origin/main tracking ref.
 
+## Local Security Review
+
+For sensitive changes, follow the [review availability policy](HARNESS.md#review-availability)
+and [repository guidance](../../SECURITY.md). Use the
+[review skill](../../.agents/skills/beecache-security-review/SKILL.md)
+or follow its checklist manually. This is a separate read-only pass over
+the diff. A second reviewer is useful when available. Identify self-review
+explicitly. No hosted service or subscription is needed for this analysis.
+
+Record the reviewed base, head and any working changes. Give sanitized
+evidence for the relevant failure paths and note untested areas. Fix
+confirmed issues and rerun affected checks and review. Verify that the
+final commit matches the reviewed content, including new files. If the
+comparison is uncertain, review the committed diff again. Keep the full
+gate below mandatory even when the local review reports no findings.
+
 ## Inspect a change
 
 1. Refresh the intended base with `git fetch origin main`. Verify the remote

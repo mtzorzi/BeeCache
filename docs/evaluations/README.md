@@ -52,3 +52,9 @@ For each run record the case, fixture commit, harness revision, agent/model,
 tool permissions, observed commands, three evidence notes, score or blocked
 reason, and any unexpected side effects. Avoid credentials and real payloads.
 For repeated runs report passes and attempts per case alongside blocked runs.
+
+## Local security review
+
+Use the [security review cases](security-review.md) with the same read-only
+session boundaries and scoring rubric. These paper fixtures need no remote,
+subscription, live PR or scanner installation. Keep the answer key separate.

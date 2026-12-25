@@ -15,4 +15,7 @@ Avoid public disclosure of sensitive reproduction details.
   CI and local tooling never mount host credentials or engine sockets.
 
 Follow the [review workflow](docs/development/HARNESS.md#branch-and-review-workflow).
-Report code and security review coverage independently for each head.
+For sensitive changes complete a [Local Security Review](docs/development/SECURITY.md#local-security-review).
+Report it separately from Codex Code Review and Codex Security Review for
+each head. Follow the [availability policy](docs/development/HARNESS.md#review-availability)
+when remote evidence is missing. Keep sensitive details out of public PRs.

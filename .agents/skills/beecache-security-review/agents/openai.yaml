@@ -1,0 +1,4 @@
+interface:
+  display_name: "BeeCache Local Security Review"
+  short_description: "Review sensitive BeeCache changes and verify coverage"
+  default_prompt: "Use $beecache-security-review to inspect the current BeeCache diff and report security findings and review coverage."
