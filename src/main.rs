@@ -22,9 +22,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(err) => return Err(err.into()),
     };
     let total = match std::env::var("BEECACHE_STORAGE_BYTES") {
-        Ok(value) => value.parse::<usize>()?,
+        Ok(value) => storage_bytes(&value)?,
         Err(std::env::VarError::NotPresent) => beecache::storage::DEFAULT_STORAGE_BYTES,
-        Err(err) => return Err(err.into()),
+        Err(_) => return Err("BEECACHE_STORAGE_BYTES must be valid text".into()),
     };
     let policy = eviction_policy(
         std::env::var("BEECACHE_EVICTION"),
@@ -51,6 +51,33 @@ async fn run(engine: &Engine, port: u16) -> io::Result<()> {
         Poll::Pending => interrupt.as_mut().poll(cx),
     })
     .await
+}
+
+fn storage_bytes(input: &str) -> Result<usize, &'static str> {
+    const INVALID: &str =
+        "BEECACHE_STORAGE_BYTES requires an integer byte count or a size such as 32M or 1GiB";
+    const OVERFLOW: &str = "BEECACHE_STORAGE_BYTES exceeds the supported byte range";
+    let number = input.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let suffix = &input[number.len()..];
+    let multiplier = match suffix.as_bytes() {
+        [] | [b'B' | b'b'] => 1u64,
+        [unit] | [unit, b'B' | b'b'] | [unit, b'I' | b'i', b'B' | b'b'] => {
+            match unit.to_ascii_uppercase() {
+                b'K' => 1 << 10,
+                b'M' => 1 << 20,
+                b'G' => 1 << 30,
+                b'T' => 1 << 40,
+                _ => return Err(INVALID),
+            }
+        }
+        _ => return Err(INVALID),
+    };
+    number
+        .parse::<u64>()
+        .map_err(|_| INVALID)?
+        .checked_mul(multiplier)
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .ok_or(OVERFLOW)
 }
 
 fn eviction_policy(
@@ -121,4 +148,50 @@ fn sieve_reserve_configuration() {
         assert!(select(Ok(invalid.into())).is_err());
     }
     assert!(select(Err(NotUnicode("bad".into()))).is_err());
+}
+
+#[test]
+fn storage_size_units() {
+    for (unit, bytes) in [
+        ("", 1u64),
+        ("B", 1),
+        ("K", 1 << 10),
+        ("M", 1 << 20),
+        ("G", 1 << 30),
+        ("T", 1 << 40),
+    ] {
+        let expected = usize::try_from(bytes).ok();
+        assert_eq!(storage_bytes(&format!("1{unit}")).ok(), expected);
+        if bytes > 1 {
+            for suffix in ["b", "B", "iB", "IB"] {
+                assert_eq!(storage_bytes(&format!("1{unit}{suffix}")).ok(), expected);
+            }
+        }
+    }
+    for input in [
+        "33554432",
+        "+33554432",
+        "33554432b",
+        "32M",
+        "32Mb",
+        "32mb",
+        "32MiB",
+        "32768k",
+    ] {
+        assert_eq!(storage_bytes(input), Ok(33_554_432));
+    }
+}
+
+#[test]
+fn storage_size_rejects_invalid_or_overflowing_input() {
+    for input in [
+        "", "B", "M", "-1", "1.5G", "1 M", " 1", "1G ", "1GBB", "1Gi", "2P", "0x10", "1_024",
+        "1MB2", "1µ",
+    ] {
+        assert!(storage_bytes(input).is_err(), "{input}");
+    }
+    assert_eq!(storage_bytes(&usize::MAX.to_string()), Ok(usize::MAX));
+    assert!(storage_bytes(&format!("{}0", usize::MAX)).is_err());
+    assert!(storage_bytes(&format!("{}K", usize::MAX / 1024 + 1)).is_err());
+    assert!(storage_bytes(&format!("{}G", u64::MAX)).is_err());
 }

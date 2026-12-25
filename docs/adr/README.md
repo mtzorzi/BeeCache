@@ -17,7 +17,7 @@ decision, link the superseding ADR. Deferred records have no approved version.
 | [002](002-protocol.md) | Binary key-value and RESP | Accepted | v1 |
 | [003](003-concurrency.md) | Rust, Tokio and shared-nothing | Accepted | v1 |
 | [004](004-storage.md) | Storage engine | Accepted | v1 |
-| [005](005-autotuning.md) | Resources, memory and connection autotuning | Accepted | v1 |
+| [005](005-autotuning.md) | Resources, memory and connection autotuning | Accepted | v2 |
 | [006](006-expiration.md) | Expiration and TTL | Accepted | v1 |
 | [007](007-eviction.md) | Eviction | Accepted | v1 |
 | [008](008-networking.md) | Networking and communication between shards | Accepted | v1 |
