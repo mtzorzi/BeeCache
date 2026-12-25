@@ -43,8 +43,11 @@ Start new changes from current origin/main. Resume the existing branch and PR fo
 After authorization to publish a task, push only its branch, open or update one
 PR targeting main and request Codex review. Report its URL and the observed
 review state. Leave merging to the maintainer unless explicitly authorized.
-For security or infrastructure changes, also request `@codex security review`
-separately. Track both results against the latest head before merging.
+Apply the [review availability policy](docs/development/HARNESS.md#review-availability).
+For sensitive changes perform a [Local Security Review](.agents/skills/beecache-security-review/SKILL.md)
+before human review and verify it against the final commit before push.
+Request hosted security review separately when available. Report missing
+coverage and track all review types independently on the latest head.
 Read-only tasks and local exercises do not create branches or PRs.
 
 ## Review guidelines

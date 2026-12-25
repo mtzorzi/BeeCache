@@ -36,6 +36,7 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 - [x] Task 009 — [Conditional SET](docs/plans/009-conditional-set.md) with NX and XX, including EX/PX.
 - [x] Task 010 — [Memory Accounting](docs/plans/010-memory-accounting.md). Track per-shard usage.
 - [x] Task 011 — [Memory Budgets and Noeviction](docs/plans/011-memory-budgets.md). Enforce per-shard budgets.
+- [x] Task 011.01 — [Local Security Review & Review Availability Policy](docs/plans/011.01-local-security-review.md).
 - [ ] Task 012 — SIEVE Eviction.
 - [ ] Task 013 — Exact LRU Eviction per shard.
 - [x] Pipelining baseline — Process RESP2 requests sequentially and preserve effects and reply order on each connection ([server tests](src/server/tests.rs)).

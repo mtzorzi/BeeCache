@@ -45,30 +45,57 @@ A small isolated edit can use a short explanation in chat. See
    create a ready-for-review PR using the [template](../../.github/pull_request_template.md).
    Include actual checks and outstanding risks. If GitHub is unavailable,
    keep the branch and report what remains unpublished.
-4. Check for a Codex review already running or complete on the latest head.
-   If absent, request it once in a PR comment with `@codex review`. Follow
-   the [Codex GitHub guide](https://developers.openai.com/codex/integrations/github/).
-   A posted comment alone means requested. Report pending or unavailable
-   integration accurately. Use the local review skill for a supplementary
-   review if needed and label its origin.
-   For security or infrastructure changes (including dependency policy,
-   scanners, containers, CI, release tooling and permissions), also check
-   the separate security review for this head. If absent, post exactly
-   `@codex security review` in a separate comment once. Check existing
-   requests first. Record each review type, SHA, status and findings
-   separately. A code review does not cover a missing security review.
-   Report unavailable or pending reviews to the maintainer before merge.
-   After new commits reassess coverage and request only missing reviews.
-   Consult [repository security guidance](../../SECURITY.md). Check the
-   repository under [Codex settings](https://chatgpt.com/settings/code-review).
-   Record the available controls without changing shared settings. If no
-   separate security option is visible, do not infer availability from
-   code review preferences. A null security status is unconfirmed. Check
-   for a matching security SHA and completion before reporting coverage.
+4. Apply the [review availability policy](#review-availability) below.
+   Check the latest head, existing requests and results before posting.
+   Record each review separately in the PR template.
 5. Verify findings against the diff. For authorized fixes update the same PR,
    rerun affected tests and check review coverage for the new head. Report
    unresolved findings to the maintainer. Never infer merge approval from
    a passing gate, an agent response or authorization to push a branch.
+
+## Review availability
+
+Classify the diff before human review and again after changes. Sensitive
+work includes security policy and infrastructure, parser or network bounds,
+memory admission, authentication, TLS, dependencies, scanners, containers,
+CI, release tooling and permissions. Explain borderline decisions.
+
+1. **Local Security Review.** Required for sensitive changes regardless of
+   hosted access. Follow the [local procedure](SECURITY.md#local-security-review)
+   before requesting human review and verify coverage on the final commit
+   before push. Record reviewer, base, head or working changes, evidence,
+   findings and gaps. Repeat for changed scope. A blocked or incomplete
+   required local review blocks publication. All existing gates still apply.
+2. **Codex Code Review.** For every authorized PR, check for current coverage
+   and request `@codex review` once if missing and available. Follow the
+   [GitHub guide](https://developers.openai.com/codex/integrations/github/).
+3. **Codex Security Review.** For sensitive PRs or an explicit request,
+   check availability separately in [Codex settings](https://chatgpt.com/settings/code-review)
+   or from current integration evidence. Record visible controls without
+   changing settings. When available, request `@codex security review` once
+   in a separate comment if missing. Do not infer access from Code Review,
+   a SECURITY.md link or a plan name. If access is uncertain, report it
+   and verify before requesting. Never retry an existing request merely
+   because a result is missing.
+
+For each hosted review record the target SHA, evidence link or reason,
+state, findings and unresolved items. Use these distinctions independently.
+
+| Evidence | Record and action |
+| --- | --- |
+| Outside scope | N/A with rationale. |
+| Explicit lack of access or service outage | Unavailable with reason. Keep local checks mandatory. |
+| Missing controls, null status or missing result SHA | Unconfirmed. Preserve any request link. No verified completion. |
+| Comment only or active job | Requested or running respectively. Check again before merge without duplicating requests. |
+| Result for an older SHA | Stale. Reassess the new diff and request missing coverage for the new head when available. |
+| Failed or canceled job | Record the failure and investigate. Never count it as complete. |
+| Completed on the exact current SHA | Record findings and resolution separately. Unknown findings stay unknown. |
+
+Disclose pending, unavailable, unconfirmed or stale coverage and residual
+risks to the maintainer before merge. Missing hosted access alone does
+not prevent local development or replace human judgment. Follow repository
+protections and resolve actionable findings. Only explicit maintainer
+authorization permits merge. No review substitutes for another.
 
 ## Local gates
 
@@ -131,6 +158,7 @@ repository skills, read the linked SKILL.md directly. No global install is neede
 | --- | --- | --- |
 | Resume a task, recover context or hand off unfinished work | [beecache-resume](../../.agents/skills/beecache-resume/SKILL.md) | Git state, note freshness, pending decision |
 | Review a Rust change against the ADRs | [beecache-review](../../.agents/skills/beecache-review/SKILL.md) | Affected paths, triggers, tests and residual risk |
+| Review a sensitive change or check coverage | [beecache-security-review](../../.agents/skills/beecache-security-review/SKILL.md) | Local findings, gates and per-head review evidence |
 
 For example, ask `$beecache-review` to review the current diff for shutdown
 races, or `$beecache-resume` to reconstruct the last session without editing.
