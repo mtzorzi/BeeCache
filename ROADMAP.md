@@ -4,14 +4,14 @@ The order below is a proposed implementation sequence for approved architecture,
 
 ## M0 — Project foundation
 
-- [ ] Review and approve the foundation documentation.
-- [ ] Confirm repository name, license notices, WSL2 tooling and local GitHub authentication.
-- [ ] Create and review the initial documentation commit.
+- [x] Review and approve the foundation documentation. See the [ADR index](docs/adr/README.md) for accepted and deferred decisions.
+- [x] Verify the BeeCache repository, [GPL-3.0-only license](LICENSE) and [Cargo declaration](Cargo.toml), WSL2 tooling and local GitHub authentication.
+- [x] Create and review the [initial documentation commit](https://github.com/mtzorzi/BeeCache/commit/1ebea54d18825797bf60e95697f1eaf521dc94f2).
 - [x] Establish GitHub Actions CI and dependency license checks.
 
 ## M1 — First end-to-end vertical slice
 
-- [ ] Learn Cargo, Rust ownership, error handling and tests.
+- [x] Apply Cargo, Rust ownership and error handling in the [server](src/main.rs) and [worker engine](src/engine.rs). Exercise these paths with [tests](src/engine/tests.rs).
 - [x] Establish a small Rust workspace and a server binary.
 - [x] Worker-owned shards, one Tokio current-thread runtime per worker.
 - [x] TCP connection handling, bounded inter-worker routing, local fast path.
@@ -33,13 +33,15 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 - [x] Task 008.01 — [Agentic Security & Quality Gates](docs/plans/008.01-security-gates.md).
 - [x] Task 008.02 — [Containerized Development Environment](docs/plans/008.02-dev-container.md).
 - [x] Task 008.03 — [Container Supply Chain Security](docs/plans/008.03-container-security.md).
-- [ ] Task 009 — [Conditional SET](docs/plans/009-conditional-set.md) with NX and XX, including EX/PX.
-- [ ] Task 010 — [Memory Accounting](docs/plans/010-memory-accounting.md). Track per-shard usage.
-- [ ] Task 011 — [Memory Budgets and Noeviction](docs/plans/011-memory-budgets.md). Enforce per-shard budgets.
+- [x] Task 009 — [Conditional SET](docs/plans/009-conditional-set.md) with NX and XX, including EX/PX.
+- [x] Task 010 — [Memory Accounting](docs/plans/010-memory-accounting.md). Track per-shard usage.
+- [x] Task 011 — [Memory Budgets and Noeviction](docs/plans/011-memory-budgets.md). Enforce per-shard budgets.
 - [ ] Task 012 — SIEVE Eviction.
 - [ ] Task 013 — Exact LRU Eviction per shard.
-- [ ] Task 014 — Pipelining and multi-key operations. Specify and test cross-shard semantics before enabling multi-key commands.
-- [ ] Resource-aware startup and connection admission with bounded buffers and queues.
+- [x] Pipelining baseline — Process RESP2 requests sequentially and preserve effects and reply order on each connection ([server tests](src/server/tests.rs)).
+- [ ] Task 014 — Pipelining and multi-key operations. Specify and test cross-shard semantics and reply ordering before enabling multi-key commands ([ADR-008](docs/adr/008-networking.md)).
+- [x] Enforce fixed connection and worker queue limits at [startup](src/main.rs) and bound incoming [RESP2 frames](src/server.rs).
+- [ ] Implement resource-aware startup and connection admission. Size workers, memory, connections, buffers and queues from effective resource limits ([ADR-005](docs/adr/005-autotuning.md)).
 
 ## M3 — Operational V0.1
 
