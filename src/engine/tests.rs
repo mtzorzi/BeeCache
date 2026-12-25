@@ -129,7 +129,12 @@ fn full_queue_suspends_then_resumes() {
         drop(slot);
         cmd.execute(&mut Shard::new());
         assert!(!first.await.unwrap());
-        let worker = tokio::task::spawn_local(serve(rx, DEFAULT_TICK, DEFAULT_STORAGE_BYTES));
+        let worker = tokio::task::spawn_local(serve(
+            rx,
+            DEFAULT_TICK,
+            DEFAULT_STORAGE_BYTES,
+            EvictionPolicy::NoEviction,
+        ));
         assert_eq!(read.await.unwrap(), None);
         c.0.close();
         worker.await.unwrap();
@@ -147,7 +152,13 @@ fn shutdown_drains_accepted_commands_and_rejects_waiters() {
         assert_eq!(rx.len(), 1);
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         c.0.close();
-        serve(rx, DEFAULT_TICK, DEFAULT_STORAGE_BYTES).await;
+        serve(
+            rx,
+            DEFAULT_TICK,
+            DEFAULT_STORAGE_BYTES,
+            EvictionPolicy::NoEviction,
+        )
+        .await;
         write.await.unwrap();
         assert!(matches!(waiting.await, Err(Error::Closed)));
     });
@@ -358,8 +369,12 @@ fn idle_worker_reclaims_without_reads() {
     run(async {
         tokio::time::pause();
         let (c, rx) = paused();
-        let worker =
-            tokio::task::spawn_local(serve(rx, Duration::from_millis(5), DEFAULT_STORAGE_BYTES));
+        let worker = tokio::task::spawn_local(serve(
+            rx,
+            Duration::from_millis(5),
+            DEFAULT_STORAGE_BYTES,
+            EvictionPolicy::NoEviction,
+        ));
         c.set_expiring(Bytes::new(), Bytes::new(), Duration::from_millis(20))
             .await
             .unwrap();
@@ -393,7 +408,12 @@ fn measure_reclamation_lag() {
             for ms in [5, 10, 20] {
                 let (c, rx) = paused();
                 let tick = Duration::from_millis(ms);
-                let worker = tokio::task::spawn_local(serve(rx, tick, DEFAULT_STORAGE_BYTES));
+                let worker = tokio::task::spawn_local(serve(
+                    rx,
+                    tick,
+                    DEFAULT_STORAGE_BYTES,
+                    EvictionPolicy::NoEviction,
+                ));
                 let (tx, ready) = oneshot::channel();
                 c.enqueue(
                     0,
@@ -528,6 +548,38 @@ fn budget_isolated_concurrent_owners_and_remainder() {
             Err(Error::OutOfMemory)
         ));
         assert_eq!(c.ttl(a[0].clone(), true).await.unwrap(), -1);
+        engine.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn sieve_eviction_stays_on_owning_worker() {
+    run(async {
+        let policy = EvictionPolicy::Sieve(Default::default());
+        let mut probe = Shard::with_policy(DEFAULT_STORAGE_BYTES, policy).unwrap();
+        probe.set(&[0; 4], b"x").unwrap();
+        let per = probe.memory_usage().accounted_bytes;
+        let engine = Engine::start_with_policy(2, 2, DEFAULT_TICK, per * 2, policy).unwrap();
+        let client = engine.client();
+        let keys = |owner| {
+            let router = &client.0;
+            (0..)
+                .map(|i: u32| Bytes::copy_from_slice(&i.to_le_bytes()))
+                .filter(move |k| router.owner(k) == owner)
+        };
+        let mut left = keys(0);
+        let old = left.next().unwrap();
+        let new = left.next().unwrap();
+        let right = keys(1).next().unwrap();
+        for key in [&old, &right, &new] {
+            client
+                .set(key.clone(), Bytes::from_static(b"x"))
+                .await
+                .unwrap();
+        }
+        assert!(client.get(old).await.unwrap().is_none());
+        assert!(client.exists(right).await.unwrap());
+        assert!(client.exists(new).await.unwrap());
         engine.shutdown().await.unwrap();
     });
 }

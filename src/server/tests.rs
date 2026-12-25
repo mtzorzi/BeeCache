@@ -201,3 +201,37 @@ fn budget_oom_keeps_local_and_routed_pipelines_alive() {
         2,
     );
 }
+
+#[test]
+fn sieve_pipeline_preserves_hot_key_and_recovers_from_oom() {
+    use beecache::storage::{DEFAULT_STORAGE_BYTES, DEFAULT_TICK, EvictionPolicy, Shard};
+    let policy = EvictionPolicy::Sieve(Default::default());
+    let mut probe = Shard::with_policy(DEFAULT_STORAGE_BYTES, policy).unwrap();
+    for key in [b"a", b"b"] {
+        probe.set(key, b"v").unwrap();
+    }
+    let budget = probe.memory_usage().accounted_bytes;
+    let engine = Engine::start_with_policy(1, 1, DEFAULT_TICK, budget, policy).unwrap();
+    exchange_on(
+        engine,
+        &[
+            &[b"SET", b"a", b"v"],
+            &[b"SET", b"b", b"v"],
+            &[b"GET", b"a"],
+            &[b"SET", b"c", b"v"],
+            &[b"GET", b"b"],
+            &[b"SET", b"a", &vec![1; budget + 1], b"XX"],
+            &[b"GET", b"a"],
+            &[b"GET", b"c"],
+            &[b"PING"],
+        ],
+        b"",
+        concat!(
+            "+OK\r\n+OK\r\n$1\r\nv\r\n+OK\r\n$-1\r\n",
+            "-OOM command not allowed when used memory > 'maxmemory'.\r\n",
+            "$1\r\nv\r\n$1\r\nv\r\n+PONG\r\n"
+        )
+        .as_bytes(),
+        1,
+    );
+}

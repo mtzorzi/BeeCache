@@ -1,13 +1,23 @@
 //! Binary in-memory storage for a single worker.
 mod accounting;
 mod budget;
+mod sieve;
+mod wheel;
 pub use accounting::MemoryUsage;
 use accounting::{Payload, add, sub};
 pub use budget::{DEFAULT_STORAGE_BYTES, WriteError};
-mod wheel;
+pub use sieve::{EvictionPolicy, SieveReserve};
+
 use bytes::Bytes;
 use hashbrown::{HashMap, hash_map::EntryRef};
-use std::{hash::RandomState, time::Duration};
+use std::{
+    hash::RandomState,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::Duration,
+};
 use tokio::time::Instant;
 use wheel::Wheel;
 
@@ -23,6 +33,10 @@ pub enum SetCondition {
 }
 
 struct Entry {
+    sequence: u64,
+    // Keep shared reads possible without synchronizing payloads. Only
+    // the owner with exclusive shard access can consume a second chance.
+    visited: AtomicBool,
     value: Bytes,
     deadline: Option<Instant>,
 }
@@ -35,7 +49,8 @@ impl Entry {
 
 /// An independent collection of binary entries with a fixed storage budget.
 pub struct Shard {
-    entries: HashMap<Box<[u8]>, Entry, RandomState>,
+    entries: HashMap<Arc<[u8]>, Entry, RandomState>,
+    sieve: Option<sieve::Sieve>,
     budget: usize,
     rejected_layout: Option<(usize, usize)>,
     payload: Payload,
@@ -55,6 +70,7 @@ impl Shard {
 
     pub(crate) fn with_tick(tick: Duration) -> Self {
         Self {
+            sieve: None,
             entries: HashMap::with_hasher(RandomState::new()),
             budget: DEFAULT_STORAGE_BYTES,
             rejected_layout: None,
@@ -102,20 +118,45 @@ impl Shard {
         }
         let projected = self.admit(key, value.len(), deadline.is_some(), now)?;
         // A caller's Bytes may be a tiny slice of an arbitrarily large buffer.
-        let item = Entry {
-            value: Bytes::copy_from_slice(value),
-            deadline,
-        };
+        let compact = Bytes::copy_from_slice(value);
         match self.entries.entry_ref(key) {
             EntryRef::Occupied(mut entry) => {
-                let replaced = entry.insert(item);
-                self.payload.values = sub(self.payload.values, replaced.value.len());
-                if let Some(old) = replaced.deadline {
+                let row = entry.get_mut();
+                self.payload.values = sub(self.payload.values, row.value.len());
+                if let Some(old) = row.deadline {
                     self.wheel.cancel(old, key);
                 }
+                // A live update keeps its place. An expired row represents
+                // a new insertion even if the wheel has not reached it yet.
+                if let Some(index) = &mut self.sieve {
+                    if !row.live(now) {
+                        index.remove(row.sequence);
+                        let id = index.insert(Arc::clone(entry.key()));
+                        entry.get_mut().sequence = id;
+                        entry.get_mut().visited.store(false, Relaxed);
+                    } else {
+                        row.visited.store(true, Relaxed);
+                    }
+                }
+                let row = entry.get_mut();
+                row.value = compact;
+                row.deadline = deadline;
             }
             EntryRef::Vacant(entry) => {
-                entry.insert_with_key(Box::from(key), item);
+                let owned: Arc<[u8]> = Arc::from(key);
+                let sequence = self
+                    .sieve
+                    .as_mut()
+                    .map_or(0, |index| index.insert(owned.clone()));
+                entry.insert_with_key(
+                    owned,
+                    Entry {
+                        sequence,
+                        visited: AtomicBool::new(false),
+                        value: compact,
+                        deadline,
+                    },
+                );
                 self.payload.keys = add(self.payload.keys, key.len());
             }
         }
@@ -129,7 +170,13 @@ impl Shard {
 
     pub fn get(&self, key: &[u8]) -> Option<&Bytes> {
         let entry = self.entries.get(key)?;
-        entry.live(Instant::now()).then_some(&entry.value)
+        if !entry.live(Instant::now()) {
+            return None;
+        }
+        if self.sieve.is_some() {
+            entry.visited.store(true, Relaxed);
+        }
+        Some(&entry.value)
     }
 
     pub fn exists(&self, key: &[u8]) -> bool {
@@ -140,6 +187,9 @@ impl Shard {
         let Some(old) = self.entries.remove(key) else {
             return false;
         };
+        if let Some(index) = &mut self.sieve {
+            index.remove(old.sequence);
+        }
         self.payload.remove(key, &old);
         let live = old.live(Instant::now());
         if let Some(at) = old.deadline {
@@ -203,6 +253,9 @@ impl Shard {
                 .is_some_and(|entry| entry.deadline == Some(at))
             {
                 let old = self.entries.remove(key).expect("matched deadline");
+                if let Some(index) = &mut self.sieve {
+                    index.remove(old.sequence);
+                }
                 self.payload.remove(key, &old);
             }
         })

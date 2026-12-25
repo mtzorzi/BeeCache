@@ -30,9 +30,43 @@ gives each of the two workers 16 MiB. The temporary default is 64 MiB total.
 A missing variable selects the default. Malformed, overflowing or insufficient
 values fail startup. The budget includes empty shard overhead.
 
-Noeviction rejects over-budget SET or EXPIRE with a RESP2 OOM error and
-keeps the connection usable. Failed NX/XX conditions still return null.
-No live keys are evicted. Read the [storage model](docs/architecture/MEMORY.md)
+### Eviction policy
+
+BEECACHE_EVICTION accepts `noeviction` (default) or `sieve`. Any other
+value fails startup. The default rejects over-budget writes without
+evicting live keys. To allow live eviction, run
+
+```sh
+BEECACHE_EVICTION=sieve BEECACHE_STORAGE_BYTES=33554432 cargo run --locked --release
+```
+
+Each worker reclaims expired entries first. Under SIEVE a moving cursor
+visits entries in insertion order. GET, EXISTS and live SET updates give
+the entry a second chance. SET or EXPIRE can evict several other keys.
+An oversized write or exhausted scan can return RESP2 OOM. The connection
+stays usable. Failed NX/XX conditions return null. Neither outcome removes
+live values or changes their deadlines.
+
+Set `BEECACHE_SIEVE_RESERVE_PERCENT` at startup to adjust the share of
+usable table slots kept for churn. The SIEVE default is 12.5%. For example,
+to use 6.25%:
+
+```sh
+BEECACHE_EVICTION=sieve BEECACHE_SIEVE_RESERVE_PERCENT=6.25 cargo run --locked --release
+```
+
+Use 0 through 99.999 without a percent sign, with up to three decimal
+places and a dot or comma. Zero disables the extra reserve and may increase
+rebuilds. High values can force earlier growth or eviction. Small tables
+retain up to 127 slots without a reserve. SIEVE rejects malformed settings
+at startup. Noeviction ignores this variable. The byte budget is unchanged.
+
+Rust callers can select `EvictionPolicy::Sieve(Default::default())` or
+`EvictionPolicy::Sieve("6.25".parse()?)` with
+`Engine::start_with_policy` or `Shard::with_policy`. Existing constructors
+retain noeviction. Both policies account for shared key headers and a
+larger row layout. Previous byte limits can hold fewer entries. SIEVE
+also reserves slots for churn. Read the [storage model](docs/architecture/MEMORY.md)
 before sizing a deployment. Process memory can exceed this budget.
 
 ### Conditional SET

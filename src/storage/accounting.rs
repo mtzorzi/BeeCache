@@ -1,4 +1,8 @@
 use super::{Entry, Shard};
+use std::sync::Arc;
+
+// Model strong and weak counts separately from the inline key handle.
+pub(super) const KEY_HEADER: usize = 2 * size_of::<usize>();
 
 /// Physical storage at one instant. Byte fields overlap as detailed in
 /// docs/architecture/MEMORY.md. Allocator and private node costs are unknown.
@@ -12,6 +16,8 @@ pub struct MemoryUsage {
     pub map_bytes: usize,
     /// Included in map_bytes.
     pub entry_metadata_bytes: usize,
+    pub key_header_bytes: usize,
+    pub eviction_index_bytes: usize,
     pub events: usize,
     pub event_key_bytes: usize,
     pub event_metadata_bytes: usize,
@@ -57,7 +63,11 @@ impl Shard {
         let payload_bytes = add(key_bytes, value_bytes);
         let map_bytes = self.entries.allocation_size();
         let (events, event_key_bytes, event_metadata_bytes, wheel_slot_bytes) = self.wheel.usage();
+        let key_header_bytes = layout::<[usize; 2]>(entries);
+        let eviction_index_bytes = self.sieve.as_ref().map_or(0, |index| index.bytes());
         let estimated_overhead_bytes = [
+            key_header_bytes,
+            eviction_index_bytes,
             map_bytes,
             wheel_slot_bytes,
             event_key_bytes,
@@ -72,7 +82,9 @@ impl Shard {
             payload_bytes,
             map_capacity: self.entries.capacity(),
             map_bytes,
-            entry_metadata_bytes: layout::<(Box<[u8]>, Entry)>(entries),
+            entry_metadata_bytes: layout::<(Arc<[u8]>, Entry)>(entries),
+            key_header_bytes,
+            eviction_index_bytes,
             events,
             event_key_bytes,
             event_metadata_bytes,
@@ -91,7 +103,15 @@ pub(super) fn verify(s: &Shard) {
     let (events, event_key_bytes, event_metadata_bytes, wheel_slot_bytes) = s.wheel.scan();
     let map_bytes = s.entries.allocation_size();
     let payload_bytes = key_bytes + value_bytes;
+    let key_header_bytes = entries * KEY_HEADER;
+    let eviction_index_bytes = if s.sieve.is_some() {
+        entries * super::sieve::INDEX_BYTES
+    } else {
+        0
+    };
     let accounted_bytes = std::mem::size_of_val(s)
+        + key_header_bytes
+        + eviction_index_bytes
         + payload_bytes
         + map_bytes
         + event_key_bytes
@@ -106,7 +126,9 @@ pub(super) fn verify(s: &Shard) {
             payload_bytes,
             map_capacity: s.entries.capacity(),
             map_bytes,
-            entry_metadata_bytes: entries * size_of::<(Box<[u8]>, Entry)>(),
+            entry_metadata_bytes: entries * size_of::<(Arc<[u8]>, Entry)>(),
+            key_header_bytes,
+            eviction_index_bytes,
             events,
             event_key_bytes,
             event_metadata_bytes,

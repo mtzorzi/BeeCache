@@ -28,7 +28,8 @@ flowchart TD
 | Sequential dispatch | [server](../../src/server.rs) | [pipeline tests](../../src/server/tests.rs) | 002, 008 |
 | Routing and bounded admission | [Client and Router](../../src/engine.rs) | [shutdown tests](../../src/engine/tests.rs) | 003, 008 |
 | Binary entry ownership | [Shard and tests](../../src/storage.rs) | borrowed reads, owned writes | 004 |
-| Noeviction | [Owner admission](../../src/storage/budget.rs), [configuration](../../src/main.rs) | `cargo test --locked budget` | 003, 004, 005, 006, 007 |
+| Admission policies | [Owner admission](../../src/storage/budget.rs), [configuration](../../src/main.rs) | `cargo test --locked budget` | 003, 004, 005, 006, 007 |
+| SIEVE | [Order and hand](../../src/storage/sieve.rs) | [Pressure tests](../../src/storage/sieve/tests.rs), `cargo test --locked sieve` | 003, 004, 005, 006, 007 |
 | Physical shard usage | [Accounting](../../src/storage/accounting.rs), [model](MEMORY.md) | `cargo test --locked accounting` | 003, 004, 005, 006, 007 |
 | Expiration | [Shard](../../src/storage.rs), [wheel](../../src/storage/wheel.rs) | [worker timers](../../src/engine/tests.rs), [protocol](../../src/server/tests.rs) | 002, 004, 006 |
 | Engineering checks | [local gate](../../scripts/check-local.sh), [security](../../scripts/security.sh), [policy](../../deny.toml) | [harness](../development/HARNESS.md) | 000, 011 |
@@ -66,7 +67,10 @@ replacement. A miss leaves the entry and its timing wheel event unchanged.
 
 The engine divides the configured total before starting workers. The owner
 checks the condition and [projected charge](MEMORY.md) at one instant.
-Pressure permits one wheel batch and one retry. Local Session and queued
+Pressure permits one wheel batch and one retry. With SIEVE enabled, if
+cleanup finishes below the batch limit, the owner can also plan a bounded
+set of victims. GET and EXISTS mark live hits on the same owner. No key
+or policy state crosses an await during selection or removal. Local Session and queued
 Client calls surface the same OutOfMemory error. Dispatch writes an OOM
 reply and continues processing the connection. Queue permits and storage
 bytes are independent.
@@ -90,4 +94,4 @@ its inbox and drains admitted storage commands. Dropping a reply receiver
 cannot undo an admitted write. Engine::shutdown joins threads on a blocking
 task. LocalSet teardown can cancel open handlers before replies reach peers.
 Queue capacity limits messages, not total bytes or waiting clients. Storage
-uses fixed local budgets and never evicts live rows. See the [review guide](PRINCIPLES.md).
+uses fixed local budgets. Only opt-in SIEVE can evict live rows. See the [review guide](PRINCIPLES.md).

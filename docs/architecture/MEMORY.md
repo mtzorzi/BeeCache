@@ -15,14 +15,18 @@ All sizes use the current target layout in bytes. Counts are physical.
 - M = hashbrown allocation_size(), the requested table layout including spare
   buckets, alignment and control bytes. map_capacity is the reported usable
   entry capacity, which may change with tombstones. It is a count.
-  entry_metadata_bytes = N × size_of::<(Box<[u8]>, Entry)>(). This includes
-  the key handle, Bytes handle, optional deadline and padding **inside M**.
+  entry_metadata_bytes = N × size_of::<(Arc<[u8]>, Entry)>(). This includes
+  the key handle, Bytes handle, optional deadline, sequence, visited flag and padding **inside M**.
   M minus this subtotal represents the remaining table overhead.
 - S = size_of::<Shard>(), including inline counters, map and wheel headers.
   W = slots.capacity() × size_of::<Bucket>() for the vector backing store.
 - E counts scheduled events. T = E × size_of::<(Instant, Box<[u8]>)>().
   C sums lengths of their independent boxed key copies.
-- estimated_overhead_bytes = S + M + W + T + C.
+- H = key_header_bytes estimates two usize counters per Arc allocation
+  for both policies. I = eviction_index_bytes charges one (u64, Arc<[u8]>)
+  tuple per SIEVE row, zero with noeviction. The index shares the key
+  allocation. The map and index do not each charge the same key bytes.
+- estimated_overhead_bytes = S + M + W + T + C + H + I.
   accounted_bytes = P + estimated_overhead_bytes. Never add the metadata
   subtotal again. A fresh shard costs S + W. Deleting its last key can leave
   M allocated.
@@ -32,7 +36,7 @@ All sizes use the current target layout in bytes. Counts are physical.
 An arbitrary Bytes slice can pin a much larger owner. Accepted writes copy
 the visible bytes into fresh compact storage after checking options and
 conditions. This costs O(value length) even for already compact input and
-can briefly keep both buffers alive. Keys are boxed on insertion. Replacing
+can briefly keep both buffers alive. Keys use compact Arc slices on insertion. Replacing
 a value keeps its key. The counters themselves add O(1) checked arithmetic
 per changed row or event. Impossible overflow or underflow panics in all
 profiles to expose an invariant violation. Reads leave counters alone.
@@ -53,7 +57,7 @@ stacks, network buffers and queues are outside the model. Resident pages can
 be shared, uncommitted or retained by the allocator. The total is neither RSS
 nor an upper bound on process memory. See [the plan](../plans/010-memory-accounting.md).
 
-## Fixed budgets and noeviction
+## Fixed budgets and admission
 
 [Task 011](../plans/011-memory-budgets.md) sets a temporary 64 MiB total
 for a small local instance. This avoids guessing host capacity. Override
@@ -74,12 +78,12 @@ No operating system allocation guarantee follows from successful admission.
 1. Validate arguments and deadline, then check logical existence. A failed
    NX/XX returns false without cleanup or allocation by storage.
 2. Start with accounted_bytes. For a physical replacement subtract the old
-   value and its event if present. For an absent row add the new key length.
+   value and its event if present. For an absent row add the new key length, header and applicable index cost.
    Add the new value and, for a deadline, one event tuple and key copy.
    EXPIRE and PERSIST retain the value. Equality with the budget fits.
 3. A vacant insertion with no guaranteed spare capacity may need growth.
    Check the lower bound of one row per entry before reserving. Use
-   try_reserve on an empty candidate for N + 1 rows, with the same hasher.
+   try_reserve on an empty candidate for N + 1 rows plus applicable SIEVE headroom, with the same hasher.
    Substitute its measured allocation for M. Remember one rejected layout
    by requested count so repeated insufficient offers skip reservation.
    Recheck actual allocation on acceptance. Reservation failure leaves
@@ -87,7 +91,7 @@ No operating system allocation guarantee follows from successful admission.
 4. On pressure process at most 128 wheel events, including due deadlines
    in the unfinished tick without skipping future deadlines. Reproject once
    if events were processed. Expired rows may remain after OOM. More writes
-   can succeed after a later tick or DEL. No scan selects victims.
+   can succeed after a later tick or DEL. Only SIEVE can continue to victim selection.
 5. Transfer rows only after successful admission. Growth rehashes existing
    rows in linear time and transiently holds both tables. Routine projections
    use constant-time counters and expected constant-time map lookups plus
@@ -99,3 +103,45 @@ InvalidExpiration and condition misses remain distinct. RESP2 OOM leaves
 live values and deadlines intact. PERSIST, DEL, reads and smaller writes
 remain usable. Allocation failures inside infallible Rust operations such
 as copying Bytes or growing B-tree nodes can still terminate the process.
+
+## SIEVE under pressure
+
+[Task 012](../plans/012-sieve-eviction.md) uses a per-shard B-tree ordered
+by increasing insertion ID. IDs survive table rehashes. A deleted ID leaves
+no index record. Deleting the hand target resumes at the next ID or wraps.
+A live SET keeps its position and marks a hit. An expired replacement gets
+a fresh unvisited ID. GET and EXISTS set the visited flag only for a live
+hit. TTL inspection and deadline changes leave policy order alone. Relaxed
+atomic access preserves shared reads of Shard. Only the exclusive owner
+consumes a hit. Sequence exhaustion rejects new insertions without wrapping.
+
+When projection fails after cleanup, stop with OOM if the wheel consumed
+all 128 events and more work might remain. Otherwise scan at most 128
+candidates, starting at the hand. Skip the write target. Clear visited flags
+and plan cold victims in order. Only after one revolution can the scan
+reconsider the skipped hits within the remaining allowance. Charge each
+victim once, including its event. A failed scan may advance the hand and
+age visited flags. It cannot remove live rows. A later attempt can succeed
+after aging. A write requiring more than one batch of victims can still fail.
+
+SIEVE reads BEECACHE_SIEVE_RESERVE_PERCENT once at startup. The default
+is 12.5% of fresh usable capacity. Represent the percentage as an integer
+p in thousandths of a percentage point, with 0 <= p < 100000. For capacity
+C reserve floor(C × p / 100000) slots, capped to leave the first 127
+positions available when present. The cap avoids a drop in usable capacity
+at the small-table boundary for high settings. For a target of N >= 128
+rows, request floor((N - 1) × 100000 / (100000 - p)) + 1 slots. Use the
+same rule for growth and tombstone recovery. Reject unrepresentable sizes.
+At C = 224 the default leaves 196 slots and 6.25% leaves 210.
+
+This is a slot limit inside M,
+not another byte charge. Reaching it requests a larger layout. If that
+layout exceeds the budget, replace existing rows even if the raw payload
+would fit. This trades entry density for fewer full-table rebuilds.
+Tombstones can still exhaust physical capacity. In that case preflight a
+fallback table before deleting any victim and transfer surviving rows only
+if deletion does not restore a usable slot. This can require linear time
+and temporary memory proportional to the table. The scan bound covers
+policy work, not a hard latency or RSS limit. Index insertions and removals
+cost O(log N). Temporary scan vectors hold at most a batch of candidates
+each. Private B-tree allocation overhead remains outside the model.
