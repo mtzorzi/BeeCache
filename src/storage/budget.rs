@@ -8,7 +8,7 @@ pub enum WriteError {
     OutOfMemory,
 }
 
-type Table = HashMap<Box<[u8]>, Entry, RandomState>;
+type Table = HashMap<Arc<[u8]>, Entry, RandomState>;
 
 struct Projection {
     bytes: usize,
@@ -24,12 +24,20 @@ fn reserve_table(hasher: RandomState, count: usize) -> Result<Table, WriteError>
 
 impl Shard {
     pub fn with_budget(bytes: usize) -> Option<Self> {
-        Self::configured(DEFAULT_TICK, bytes)
+        Self::with_policy(bytes, EvictionPolicy::NoEviction)
     }
 
-    pub(crate) fn configured(tick: Duration, bytes: usize) -> Option<Self> {
+    pub fn with_policy(bytes: usize, policy: EvictionPolicy) -> Option<Self> {
+        Self::configured(DEFAULT_TICK, bytes, policy)
+    }
+
+    pub(crate) fn configured(tick: Duration, bytes: usize, policy: EvictionPolicy) -> Option<Self> {
         let mut shard = Self::with_tick(tick);
         shard.budget = bytes;
+        shard.sieve = match policy {
+            EvictionPolicy::NoEviction => None,
+            EvictionPolicy::Sieve(reserve) => Some(sieve::Sieve::new(reserve)),
+        };
         (shard.memory_usage().accounted_bytes <= bytes).then_some(shard)
     }
 
@@ -45,30 +53,99 @@ impl Shard {
         expires: bool,
         now: Instant,
     ) -> Result<usize, WriteError> {
-        for attempt in 0..2 {
-            if let Some(projected) = self.project(key, value_len, expires)? {
-                if let Some(mut next) = projected.replacement {
-                    // Reserved for all rows plus one. No payload clones or further growth.
-                    for (k, v) in self.entries.drain() {
-                        next.insert(k, v);
-                    }
-                    self.entries = next;
-                }
-                return Ok(projected.bytes);
-            }
-            if attempt == 0 && self.reclaim_at(now) == 0 {
-                break;
-            }
+        if self.sieve.as_ref().is_some_and(|index| !index.can_insert())
+            && !self.entries.get(key).is_some_and(|row| row.live(now))
+        {
+            return Err(WriteError::OutOfMemory);
         }
-        Err(WriteError::OutOfMemory)
+        if let Some(projected) = self.project(key, value_len, expires)? {
+            return Ok(self.commit_layout(projected));
+        }
+        let reclaimed = self.reclaim_at(now);
+        if reclaimed != 0
+            && let Some(projected) = self.project(key, value_len, expires)?
+        {
+            return Ok(self.commit_layout(projected));
+        }
+        // A saturated wheel batch may have more expired rows to reclaim.
+        if self.sieve.is_none() || reclaimed == BATCH {
+            return Err(WriteError::OutOfMemory);
+        }
+        self.evict_for(key, value_len, expires)
     }
 
-    fn project(
+    fn reservation(&self, rows: usize) -> Result<usize, WriteError> {
+        self.sieve
+            .as_ref()
+            .map_or(Ok(rows), |index| index.reservation(rows))
+    }
+
+    fn evict_for(
         &mut self,
         key: &[u8],
         value_len: usize,
         expires: bool,
-    ) -> Result<Option<Projection>, WriteError> {
+    ) -> Result<usize, WriteError> {
+        let total = self.projected_bytes(key, value_len, expires)?;
+        let map = self.entries.allocation_size();
+        let usage = self.memory_usage();
+        let fixed = size_of::<Shard>() + usage.wheel_slot_bytes + map;
+        let needed = total.saturating_sub(self.budget);
+        let target = self.entries.get(key);
+        let protected = target.map_or(0, |row| row.charge(key.len()));
+        if needed > usage.accounted_bytes - fixed - protected {
+            return Err(WriteError::OutOfMemory);
+        }
+        // Even with enough payload space a full table needs a free slot.
+        let full = target.is_none() && self.entries.len() == self.entries.capacity();
+        let victims = self.victims(key, needed)?;
+        let mut bytes = total - victims.bytes;
+        // A removal can leave a tombstone instead of usable capacity.
+        // Reserve a fallback before removing anything in that case.
+        let fallback = if full {
+            let count = self.entries.len() - victims.keys.len() + 1;
+            let table = reserve_table(self.entries.hasher().clone(), self.reservation(count)?)?;
+            if table.allocation_size() > self.budget - (bytes - map) {
+                return Err(WriteError::OutOfMemory);
+            }
+            Some(table)
+        } else {
+            None
+        };
+        for victim in victims.keys {
+            self.delete(&victim);
+        }
+        if let Some(table) = fallback
+            && self.entries.len() == self.entries.capacity()
+        {
+            bytes = bytes - map + table.allocation_size();
+            return Ok(self.commit_layout(Projection {
+                bytes,
+                replacement: Some(table),
+            }));
+        }
+        Ok(bytes)
+    }
+
+    fn commit_layout(&mut self, projected: Projection) -> usize {
+        if let Some(mut next) = projected.replacement {
+            for (k, v) in self.entries.drain() {
+                next.insert(k, v);
+            }
+            if let Some(index) = &mut self.sieve {
+                index.table_changed(next.capacity());
+            }
+            self.entries = next;
+        }
+        projected.bytes
+    }
+
+    fn projected_bytes(
+        &self,
+        key: &[u8],
+        value_len: usize,
+        expires: bool,
+    ) -> Result<usize, WriteError> {
         let old = self.entries.get(key);
         let mut total = self.memory_usage().accounted_bytes;
         if let Some(row) = old {
@@ -79,6 +156,14 @@ impl Shard {
         } else {
             total = total
                 .checked_add(key.len())
+                .and_then(|n| n.checked_add(accounting::KEY_HEADER))
+                .and_then(|n| {
+                    n.checked_add(if self.sieve.is_some() {
+                        sieve::INDEX_BYTES
+                    } else {
+                        0
+                    })
+                })
                 .ok_or(WriteError::OutOfMemory)?;
         }
         total = total
@@ -89,19 +174,34 @@ impl Shard {
                 .checked_add(wheel::event_bytes(key.len()))
                 .ok_or(WriteError::OutOfMemory)?;
         }
+        Ok(total)
+    }
+
+    fn project(
+        &mut self,
+        key: &[u8],
+        value_len: usize,
+        expires: bool,
+    ) -> Result<Option<Projection>, WriteError> {
+        let total = self.projected_bytes(key, value_len, expires)?;
         if total > self.budget {
             return Ok(None);
         }
-        if old.is_some() || self.entries.len() < self.entries.capacity() {
+        let spare = self.entries.len() < self.entries.capacity()
+            && !self
+                .sieve
+                .as_ref()
+                .is_some_and(|index| index.at_limit(self.entries.len()));
+        if spare || self.entries.contains_key(key) {
             return Ok(Some(Projection {
                 bytes: total,
                 replacement: None,
             }));
         }
-        let count = self.entries.len() + 1;
+        let count = self.reservation(self.entries.len() + 1)?;
         let base = total - self.entries.allocation_size();
         // Reject impossible layouts before allocating even a temporary table.
-        if count > (self.budget - base) / size_of::<(Box<[u8]>, Entry)>() {
+        if count > (self.budget - base) / size_of::<(Arc<[u8]>, Entry)>() {
             return Ok(None);
         }
         // Fresh tables of the same type and requested count have the same layout.

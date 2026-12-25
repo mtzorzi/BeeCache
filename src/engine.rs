@@ -18,8 +18,8 @@ use tokio::{
     sync::{Semaphore, mpsc, oneshot},
 };
 
-pub use crate::storage::SetCondition;
 use crate::storage::{DEFAULT_STORAGE_BYTES, DEFAULT_TICK, Shard, WriteError};
+pub use crate::storage::{EvictionPolicy, SetCondition};
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -241,9 +241,9 @@ impl Client {
     }
 }
 
-async fn serve(mut rx: Inbox, tick: Duration, budget: usize) {
+async fn serve(mut rx: Inbox, tick: Duration, budget: usize, policy: EvictionPolicy) {
     let shard = Rc::new(RefCell::new(
-        Shard::configured(tick, budget).expect("validated shard budget"),
+        Shard::configured(tick, budget, policy).expect("validated shard budget"),
     ));
     let local = shard.clone();
     let cleanup = tokio::task::spawn_local(async move {
@@ -299,6 +299,17 @@ impl Engine {
         tick: Duration,
         total: usize,
     ) -> Result<Self, Error> {
+        Self::start_with_policy(workers, capacity, tick, total, EvictionPolicy::NoEviction)
+    }
+
+    /// Select one policy at startup. Each owner maintains a separate hand.
+    pub fn start_with_policy(
+        workers: usize,
+        capacity: usize,
+        tick: Duration,
+        total: usize,
+        policy: EvictionPolicy,
+    ) -> Result<Self, Error> {
         if !(Duration::from_millis(1)..=Duration::from_secs(60)).contains(&tick) {
             return Err(Error::InvalidExpiration);
         }
@@ -308,7 +319,7 @@ impl Engine {
         if capacity == 0 || capacity >= Semaphore::MAX_PERMITS {
             return Err(Error::InvalidCapacity);
         }
-        if Shard::with_budget(total / workers).is_none() {
+        if Shard::with_policy(total / workers, policy).is_none() {
             return Err(Error::InvalidBudget);
         }
         let closed = Arc::new(AtomicBool::new(false));
@@ -336,7 +347,7 @@ impl Engine {
                         Ok(runtime) => {
                             if ready.send(Ok(())).is_ok() {
                                 tokio::task::LocalSet::new()
-                                    .block_on(&runtime, serve(rx, tick, budget));
+                                    .block_on(&runtime, serve(rx, tick, budget, policy));
                             }
                         }
                         Err(err) => {
