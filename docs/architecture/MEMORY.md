@@ -61,7 +61,11 @@ nor an upper bound on process memory. See [the plan](../plans/010-memory-account
 
 [Task 011](../plans/011-memory-budgets.md) sets a temporary 64 MiB total
 for a small local instance. This avoids guessing host capacity. Override
-BEECACHE_STORAGE_BYTES or call Engine::start_with_budget(workers, queue,
+`BEECACHE_STORAGE_BYTES` using the [size syntax](../../README.md#storage-budget).
+The [binary](../../src/main.rs) converts the total to bytes once at startup,
+before dividing the budget. A bare integer remains a byte count. For example,
+`1G` is 1,073,741,824 bytes in total, or 512 MiB per worker with two workers.
+The Rust API still takes bytes in Engine::start_with_budget(workers, queue,
 tick, total). With p workers, owner i gets floor(total / p) plus one byte
 when i < total % p. The smallest share must cover S + W (the empty
 shard and slot allocation above). No borrowing or redistribution occurs.

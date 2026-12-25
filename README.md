@@ -24,11 +24,27 @@ local development. Authentication and persistence are still pending.
 
 ### Storage budget
 
-Set BEECACHE_STORAGE_BYTES to the total storage budget in decimal bytes.
-For example, `BEECACHE_STORAGE_BYTES=33554432 cargo run --locked --release`
-gives each of the two workers 16 MiB. The temporary default is 64 MiB total.
-A missing variable selects the default. Malformed, overflowing or insufficient
-values fail startup. The budget includes empty shard overhead.
+Set `BEECACHE_STORAGE_BYTES` to the total storage budget across workers.
+Without a suffix the number counts bytes. For example, `32M`, `32Mb`,
+`32MiB` and `33554432` all give each of the two workers 16 MiB.
+
+```sh
+BEECACHE_STORAGE_BYTES=1G cargo run --locked --release
+```
+
+| Suffix (case-insensitive) | Bytes per unit |
+| --- | ---: |
+| None or B | 1 |
+| K, KB, KiB | 1,024 |
+| M, MB, MiB | 1,048,576 |
+| G, GB, GiB | 1,073,741,824 |
+| T, TB, TiB | 1,099,511,627,776 |
+
+All suffixes use powers of 1024. Lowercase b also means bytes here.
+Use whole numbers without spaces. For example, use `1536M` for 1.5 GiB.
+Omitting the variable keeps the temporary 64 MiB default. Malformed,
+overflowing or insufficient budgets fail startup. The budget includes
+empty shard overhead.
 
 ### Eviction policy
 
@@ -37,7 +53,7 @@ value fails startup. The default rejects over-budget writes without
 evicting live keys. To allow live eviction, run
 
 ```sh
-BEECACHE_EVICTION=sieve BEECACHE_STORAGE_BYTES=33554432 cargo run --locked --release
+BEECACHE_EVICTION=sieve BEECACHE_STORAGE_BYTES=32M cargo run --locked --release
 ```
 
 Each worker reclaims expired entries first. Under SIEVE a moving cursor
