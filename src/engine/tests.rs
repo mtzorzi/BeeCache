@@ -591,3 +591,29 @@ fn check_owner(policy: EvictionPolicy) {
         engine.shutdown().await.unwrap();
     });
 }
+
+#[test]
+fn multi_accepted_write_survives_dropped_reply() {
+    run(async {
+        let engine = Engine::start(1, 1).unwrap();
+        let client = engine.client();
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        let a = Bytes::from_static(b"a");
+        let b = Bytes::from_static(b"b");
+        client
+            .enqueue(
+                0,
+                Command::Batch(
+                    Batch::Set,
+                    vec![a.clone(), b.clone(), b.clone(), a.clone()],
+                    tx,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(client.get(a.clone()).await.unwrap(), Some(b.clone()));
+        assert_eq!(client.get(b).await.unwrap(), Some(a));
+        engine.shutdown().await.unwrap();
+    });
+}

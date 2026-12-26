@@ -1,6 +1,6 @@
 //! Sequential RESP2 dispatch keeps effects and replies in connection order.
 use beecache::{
-    engine::{Error, SetCondition, tcp::Session},
+    engine::{Batch, BatchReply, Error, SetCondition, tcp::Session},
     resp2::{Decoder, Reply},
 };
 use bytes::{Bytes, BytesMut};
@@ -105,12 +105,25 @@ fn set_options(options: &[Bytes]) -> Result<(SetCondition, Option<Duration>), &'
     Ok((condition, ttl))
 }
 
+fn batch_command(name: &[u8]) -> Option<Batch> {
+    [
+        (b"MGET".as_slice(), Batch::Get),
+        (b"MSET", Batch::Set),
+        (b"DEL", Batch::Delete),
+        (b"EXISTS", Batch::Exists),
+    ]
+    .into_iter()
+    .find(|(cmd, _)| name.eq_ignore_ascii_case(cmd))
+    .map(|(_, op)| op)
+}
+
 async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> Result<(), Error> {
     let Some((name, params)) = args.split_first() else {
         return Ok(());
     };
     let arity = Reply::Error("ERR wrong number of arguments");
     let value;
+    let values;
     let reply = if name.eq_ignore_ascii_case(b"PING") {
         match params {
             [] => Reply::Simple("PONG"),
@@ -169,17 +182,21 @@ async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> R
         } else {
             arity
         }
-    } else if name.eq_ignore_ascii_case(b"DEL") {
-        if let [key] = params {
-            Reply::Integer(i64::from(session.del(key.clone()).await?))
-        } else {
-            arity
-        }
-    } else if name.eq_ignore_ascii_case(b"EXISTS") {
-        if let [key] = params {
-            Reply::Integer(i64::from(session.exists(key.clone()).await?))
-        } else {
-            arity
+    } else if name.eq_ignore_ascii_case(b"DEL") && params.len() == 1 {
+        Reply::Integer(i64::from(session.del(params[0].clone()).await?))
+    } else if name.eq_ignore_ascii_case(b"EXISTS") && params.len() == 1 {
+        Reply::Integer(i64::from(session.exists(params[0].clone()).await?))
+    } else if let Some(op) = batch_command(name) {
+        match session.batch(op, params).await? {
+            BatchReply::InvalidArguments => arity,
+            BatchReply::CrossSlot => Reply::Error("CROSSSLOT keys belong to different shards"),
+            BatchReply::TooLarge => Reply::Error("ERR MGET response too large"),
+            BatchReply::Values(data) => {
+                values = data;
+                Reply::Values(&values)
+            }
+            BatchReply::Stored => Reply::Simple("OK"),
+            BatchReply::Count(n) => Reply::Integer(n),
         }
     } else {
         Reply::Error("ERR unknown command")

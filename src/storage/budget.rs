@@ -61,7 +61,7 @@ impl Shard {
         expires: bool,
         now: Instant,
     ) -> Result<usize, WriteError> {
-        if matches!(&self.index, Index::Sieve(index) if !index.can_insert())
+        if matches!(&self.index, Index::Sieve(index) if !index.can_insert(1))
             && !self.entries.get(key).is_some_and(|row| row.live(now))
         {
             return Err(WriteError::OutOfMemory);
@@ -113,7 +113,7 @@ impl Shard {
         }
         // Even with enough payload space a full table needs a free slot.
         let full = target.is_none() && self.entries.len() == self.entries.capacity();
-        let victims = self.victims(key, needed)?;
+        let victims = self.victims(&[key], 1, needed)?;
         let mut bytes = total - victims.bytes;
         // A removal can leave a tombstone instead of usable capacity.
         // Reserve a fallback before removing anything in that case.
@@ -170,8 +170,17 @@ impl Shard {
         value_len: usize,
         expires: bool,
     ) -> Result<usize, WriteError> {
+        self.row_delta(self.memory_usage().accounted_bytes, key, value_len, expires)
+    }
+
+    fn row_delta(
+        &self,
+        mut total: usize,
+        key: &[u8],
+        value_len: usize,
+        expires: bool,
+    ) -> Result<usize, WriteError> {
         let old = self.entries.get(key);
-        let mut total = self.memory_usage().accounted_bytes;
         if let Some(row) = old {
             total -= row.value.len();
             if row.deadline.is_some() {
@@ -202,22 +211,29 @@ impl Shard {
         expires: bool,
     ) -> Result<Option<Projection>, WriteError> {
         let total = self.projected_bytes(key, value_len, expires)?;
+        let extra = usize::from(!self.entries.contains_key(key));
+        self.layout(total, extra)
+    }
+
+    fn layout(&mut self, total: usize, extra: usize) -> Result<Option<Projection>, WriteError> {
         if total > self.budget {
             return Ok(None);
         }
-        let spare = self.entries.len() < self.entries.capacity()
-            && !self
-                .headroom
-                .as_ref()
-                .is_some_and(|index| index.at_limit(self.entries.len()));
-        if spare || self.entries.contains_key(key) {
+        let rows = self.entries.len() + extra;
+        if extra == 0
+            || (rows <= self.entries.capacity()
+                && !self
+                    .headroom
+                    .as_ref()
+                    .is_some_and(|index| index.at_limit(rows - 1)))
+        {
             return Ok(Some(Projection {
                 bytes: total,
                 replacement: None,
                 nodes: None,
             }));
         }
-        let count = self.reservation(self.entries.len() + 1)?;
+        let count = self.reservation(rows)?;
         let base = total - self.entries.allocation_size();
         // Reject impossible layouts before allocating even a temporary table.
         if count > (self.budget - base) / size_of::<(Arc<[u8]>, Entry)>() {
@@ -270,6 +286,83 @@ impl Shard {
             replacement: Some(next),
             nodes,
         }))
+    }
+}
+
+impl Shard {
+    // Distinct targets in last-occurrence order. One owner, no suspension.
+    pub(crate) fn set_many(
+        &mut self,
+        pairs: &[(&[u8], &[u8])],
+        now: Instant,
+    ) -> Result<(), WriteError> {
+        let keys: Vec<_> = pairs.iter().map(|p| p.0).collect();
+        let mut reclaimed = None;
+        let expected = loop {
+            let usage = self.memory_usage().accounted_bytes;
+            let mut total = usage;
+            let mut extra = 0;
+            let mut ids = 0;
+            for &(key, value) in pairs {
+                let old = self.entries.get(key);
+                extra += usize::from(old.is_none());
+                ids += u64::from(!old.is_some_and(|e| e.live(now)));
+                total = self.row_delta(total, key, value.len(), false)?;
+            }
+            if matches!(&self.index, Index::Sieve(i) if !i.can_insert(ids)) {
+                return Err(WriteError::OutOfMemory);
+            }
+            if let Some(layout) = self.layout(total, extra)? {
+                break self.commit_layout(layout);
+            }
+            if reclaimed.is_none() {
+                reclaimed = Some(self.reclaim_at(now));
+                if reclaimed != Some(0) {
+                    continue;
+                }
+            }
+            if reclaimed == Some(BATCH) || matches!(self.index, Index::None) {
+                return Err(WriteError::OutOfMemory);
+            }
+            // Reuse spare slots before selecting additional victims. Reserve
+            // a fallback for tombstones before removing any live row.
+            let mut spare = self.entries.capacity() - self.entries.len();
+            if let Some(headroom) = &self.headroom {
+                spare = spare.min(headroom.spare(self.entries.len()));
+            }
+            let minimum = extra.saturating_sub(spare).max(1);
+            let victims = self.victims(&keys, minimum, total.saturating_sub(self.budget))?;
+            let bytes = total - victims.bytes;
+            let rows = self.entries.len() + extra - victims.keys.len();
+            let fallback = if self.entries.len() + extra > self.entries.capacity() {
+                let table = reserve_table(self.entries.hasher().clone(), self.reservation(rows)?)?;
+                let cost = (bytes - self.entries.allocation_size())
+                    .checked_add(table.allocation_size())
+                    .filter(|n| *n <= self.budget)
+                    .ok_or(WriteError::OutOfMemory)?;
+                Some((table, cost))
+            } else {
+                None
+            };
+            for key in victims.keys {
+                self.delete_at(&key, now);
+            }
+            if let Some((table, cost)) = fallback
+                && rows > self.entries.capacity()
+            {
+                break self.commit_layout(Projection {
+                    bytes: cost,
+                    replacement: Some(table),
+                    nodes: None,
+                });
+            }
+            break bytes;
+        };
+        for &(key, value) in pairs {
+            self.install(key, value, None, now);
+        }
+        debug_assert_eq!(self.memory_usage().accounted_bytes, expected);
+        Ok(())
     }
 }
 
@@ -430,5 +523,67 @@ mod tests {
                 assert_eq!(s.len(), 3);
                 check(&s);
             });
+    }
+
+    #[test]
+    fn multi_failed_admission_preserves_values_deadlines_and_victims() {
+        for policy in [
+            EvictionPolicy::NoEviction,
+            EvictionPolicy::Lru,
+            EvictionPolicy::Sieve(Default::default()),
+        ] {
+            let mut s = Shard::with_policy(DEFAULT_STORAGE_BYTES, policy).unwrap();
+            s.set(b"a", b"old").unwrap();
+            s.change_ttl(b"a", Some(Duration::from_secs(60))).unwrap();
+            s.set(b"b", b"v").unwrap();
+            s.set(b"c", b"v").unwrap();
+            s.budget = s.memory_usage().accounted_bytes;
+            let deadline = s.entries[&b"a"[..]].deadline;
+            let large = vec![0; s.budget];
+            assert_eq!(
+                s.set_many(&[(b"a", b"new"), (b"d", &large)], Instant::now()),
+                Err(OutOfMemory)
+            );
+            assert_eq!(s.entries[&b"a"[..]].deadline, deadline);
+            assert_eq!(s.get(b"a").unwrap().as_ref(), b"old");
+            assert!(s.exists(b"b") && s.exists(b"c") && !s.exists(b"d"));
+            check(&s);
+        }
+    }
+
+    #[test]
+    fn multi_pressure_protects_targets_and_reuses_spare_slots() {
+        for policy in [
+            EvictionPolicy::Lru,
+            EvictionPolicy::Sieve(Default::default()),
+        ] {
+            let mut s = Shard::with_policy(DEFAULT_STORAGE_BYTES, policy).unwrap();
+            s.set(b"a", b"v").unwrap();
+            s.set(b"b", &[1; 256]).unwrap();
+            s.budget = s.memory_usage().accounted_bytes;
+            s.set_many(&[(b"a", b"x"), (b"c", b"v"), (b"d", b"v")], Instant::now())
+                .unwrap();
+            assert_eq!(s.get(b"a").unwrap().as_ref(), b"x");
+            assert!(!s.exists(b"b") && s.exists(b"c") && s.exists(b"d"));
+            check(&s);
+            for n in 1..200u16 {
+                let k = n.to_be_bytes();
+                s.set_many(&[(b"a", b"y"), (&k, b"z")], Instant::now())
+                    .unwrap();
+                assert!(s.exists(&k) && s.exists(b"a"));
+                check(&s);
+            }
+        }
+    }
+
+    #[test]
+    fn multi_budget_uses_final_size_even_when_first_value_grows() {
+        let mut s = Shard::new();
+        s.set(b"a", b"").unwrap();
+        s.set(b"b", b"large").unwrap();
+        s.budget = s.memory_usage().accounted_bytes;
+        s.set_many(&[(b"a", b"large"), (b"b", b"")], Instant::now())
+            .unwrap();
+        check(&s);
     }
 }

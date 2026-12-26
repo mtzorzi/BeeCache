@@ -147,6 +147,12 @@ impl Shard {
             }
         }
         let projected = self.admit(key, value.len(), deadline.is_some(), now)?;
+        self.install(key, value, deadline, now);
+        debug_assert_eq!(self.memory_usage().accounted_bytes, projected);
+        Ok(true)
+    }
+
+    fn install(&mut self, key: &[u8], value: &[u8], deadline: Option<Instant>, now: Instant) {
         // A caller's Bytes may be a tiny slice of an arbitrarily large buffer.
         let compact = Bytes::copy_from_slice(value);
         match self.entries.entry_ref(key) {
@@ -197,13 +203,22 @@ impl Shard {
         if let Some(at) = deadline {
             self.wheel.schedule(at, key);
         }
-        debug_assert_eq!(self.memory_usage().accounted_bytes, projected);
-        Ok(true)
     }
 
     pub fn get(&self, key: &[u8]) -> Option<&Bytes> {
+        self.get_at(key, Instant::now())
+    }
+
+    pub(crate) fn live_len(&self, key: &[u8], now: Instant) -> usize {
+        self.entries
+            .get(key)
+            .filter(|e| e.live(now))
+            .map_or(0, |e| e.value.len())
+    }
+
+    pub(crate) fn get_at(&self, key: &[u8], now: Instant) -> Option<&Bytes> {
         let entry = self.entries.get(key)?;
-        if !entry.live(Instant::now()) {
+        if !entry.live(now) {
             return None;
         }
         match &self.index {
@@ -219,12 +234,16 @@ impl Shard {
     }
 
     pub fn delete(&mut self, key: &[u8]) -> bool {
+        self.delete_at(key, Instant::now())
+    }
+
+    pub(crate) fn delete_at(&mut self, key: &[u8], now: Instant) -> bool {
         let Some(old) = self.entries.remove(key) else {
             return false;
         };
         self.index.remove(old.sequence, &mut self.entries);
         self.payload.remove(key, &old);
-        let live = old.live(Instant::now());
+        let live = old.live(now);
         if let Some(at) = old.deadline {
             self.wheel.cancel(at, key);
         }

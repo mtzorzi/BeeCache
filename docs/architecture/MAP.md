@@ -55,6 +55,16 @@ flowchart TD
    an empty value as a zero-length bulk string. A framing failure ends the
    connection. A valid frame with a command error permits another command.
 
+## Multi-key execution
+
+[Session](../../src/engine/tcp.rs) checks arity and routes keys only.
+Mixed owners return CROSSSLOT before enqueue or shard access.
+[Batch execution](../../src/engine/batch.rs) uses one direct borrow or
+one queued command with one reply. A single time sample covers all keys.
+No await separates validation on the owner from commit. Cancellation after
+enqueue drops only the reply. The connection awaits the complete RESP2
+array or command error before advancing. Run `cargo test --locked multi_`.
+
 ## Conditional writes
 
 [Dispatch](../../src/server.rs) validates the complete SET option list.
