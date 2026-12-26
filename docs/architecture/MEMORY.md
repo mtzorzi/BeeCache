@@ -108,6 +108,23 @@ live values and deadlines intact. PERSIST, DEL, reads and smaller writes
 remain usable. Allocation failures inside infallible Rust operations such
 as copying Bytes or growing B-tree nodes can still terminate the process.
 
+## Batch admission
+
+MSET reduces at most seven pairs to distinct targets in last-occurrence
+order. Admission projects each row delta against the same table and
+checks the final allocation, including SIEVE IDs and LRU slots. Retry
+after at most one wheel batch. A single bounded victim plan protects
+all targets and covers both the slot and byte deficits. Reserve any
+fallback table before deleting victims. A failed plan can reclaim expired
+rows or advance the SIEVE hand, but preserves live rows and deadlines.
+Installation can temporarily hold old and new payloads during replacement.
+
+MGET checks the sum of live lengths including duplicates before promoting
+or cloning hits. The 1 MiB payload cap excludes RESP framing (at most 15
+bulk headers and trailers plus the array header). Shared Bytes and the
+encoded reply can coexist outside the storage budget during dispatch.
+A slow writer delays further dispatch on that connection.
+
 ## Exact LRU under pressure
 
 [Task 013](../plans/013-exact-lru.md) maintains a doubly linked list in

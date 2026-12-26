@@ -88,6 +88,10 @@ impl Headroom {
         self.row_limit = (capacity - slots).max(HEADROOM_THRESHOLD - 1).min(capacity);
     }
 
+    pub(super) fn spare(&self, count: usize) -> usize {
+        self.row_limit.saturating_sub(count)
+    }
+
     pub(super) fn at_limit(&self, count: usize) -> bool {
         count >= self.row_limit
     }
@@ -116,8 +120,8 @@ impl Sieve {
         self.order.remove(&id).expect("indexed entry");
     }
 
-    pub(super) fn can_insert(&self) -> bool {
-        self.last < u64::MAX
+    pub(super) fn can_insert(&self, count: u64) -> bool {
+        self.last.checked_add(count).is_some()
     }
 
     pub(super) fn bytes(&self) -> usize {
@@ -143,13 +147,16 @@ impl Shard {
     /// even on OOM, so retries make progress through a long run of hot keys.
     pub(super) fn victims(
         &mut self,
-        protected: &[u8],
+        protected: &[&[u8]],
+        minimum: usize,
         needed: usize,
     ) -> Result<Victims, WriteError> {
         let index = match &mut self.index {
             super::Index::Sieve(index) => index,
             super::Index::Lru(index) => {
-                return index.get_mut().victims(&self.entries, protected, needed);
+                return index
+                    .get_mut()
+                    .victims(&self.entries, protected, minimum, needed);
             }
             super::Index::None => return Err(WriteError::OutOfMemory),
         };
@@ -172,7 +179,7 @@ impl Shard {
             }
             work -= 1;
             index.hand = after(*id);
-            if key.as_ref() == protected {
+            if protected.contains(&key.as_ref()) {
                 continue;
             }
             let row = &self.entries[key];
@@ -182,14 +189,14 @@ impl Shard {
                 continue;
             }
             victims.select(key, row);
-            if victims.bytes >= needed {
+            if victims.keys.len() >= minimum && victims.bytes >= needed {
                 return Ok(victims);
             }
         }
         for (id, key) in second.into_iter().take(work) {
             index.hand = after(id);
             victims.select(key, &self.entries[key]);
-            if victims.bytes >= needed {
+            if victims.keys.len() >= minimum && victims.bytes >= needed {
                 return Ok(victims);
             }
         }

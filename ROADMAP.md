@@ -40,7 +40,7 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 - [x] Task 012 — [SIEVE Eviction](docs/plans/012-sieve-eviction.md). Opt-in per shard, with bounded victim selection.
 - [x] Task 013 — [Exact LRU Eviction per shard](docs/plans/013-exact-lru.md).
 - [x] Pipelining baseline — Process RESP2 requests sequentially and preserve effects and reply order on each connection ([server tests](src/server/tests.rs)).
-- [ ] Task 014 — Pipelining and multi-key operations. Specify and test cross-shard semantics and reply ordering before enabling multi-key commands ([ADR-008](docs/adr/008-networking.md)).
+- [x] Task 014 — [Pipelining and multi-key operations](docs/plans/014-multi-key.md). Ordered single-owner batches with explicit rejection of mixed shards ([ADR-008](docs/adr/008-networking.md)).
 - [x] Enforce fixed connection and worker queue limits at [startup](src/main.rs) and bound incoming [RESP2 frames](src/server.rs).
 - [ ] Implement resource-aware startup and connection admission. Size workers, memory, connections, buffers and queues from effective resource limits ([ADR-005](docs/adr/005-autotuning.md)).
 

@@ -68,7 +68,7 @@ fn ordered_binary_pipeline() {
 }
 #[test]
 fn command_errors_preserve_empty_entry() {
-    exchange(&[&[b"SET",b"",b""],&[b"DEL",b"",b"b"],&[b"EXISTS",b"",b"b"],&[b"GET"],&[b"BAD"],&[b"GET",b""]],b"",b"+OK\r\n-ERR wrong number of arguments\r\n-ERR wrong number of arguments\r\n-ERR wrong number of arguments\r\n-ERR unknown command\r\n$0\r\n\r\n");
+    exchange(&[&[b"SET",b"",b""],&[b"DEL"],&[b"EXISTS"],&[b"GET"],&[b"BAD"],&[b"GET",b""]],b"",b"+OK\r\n-ERR wrong number of arguments\r\n-ERR wrong number of arguments\r\n-ERR wrong number of arguments\r\n-ERR unknown command\r\n$0\r\n\r\n");
 }
 #[test]
 fn framing_errors() {
@@ -243,4 +243,77 @@ fn check_pipeline(policy: beecache::storage::EvictionPolicy) {
         .as_bytes(),
         1,
     );
+}
+
+#[test]
+fn multi_owner_rejection_preserves_both_keys() {
+    let engine = Engine::start(2, 1).unwrap();
+    let client = engine.client();
+    let a = b"a";
+    let b = (0u32..)
+        .map(u32::to_le_bytes)
+        .find(|k| client.owner(k) != client.owner(a))
+        .unwrap();
+    let cross = "-CROSSSLOT keys belong to different shards\r\n";
+    let expected = format!(
+        "+OK\r\n+OK\r\n{}$1\r\nx\r\n$1\r\ny\r\n+PONG\r\n",
+        cross.repeat(4)
+    );
+    exchange_on(
+        engine,
+        &[
+            &[b"SET", a, b"x"],
+            &[b"SET", &b, b"y"],
+            &[b"MSET", a, b"1", &b, b"2"],
+            &[b"MGET", a, &b],
+            &[b"EXISTS", &b, a],
+            &[b"DEL", a, &b],
+            &[b"GET", a],
+            &[b"GET", &b],
+            &[b"PING"],
+        ],
+        b"",
+        expected.as_bytes(),
+        2,
+    );
+}
+
+#[test]
+fn multi_pipeline_local_and_remote() {
+    let engine = Engine::start(2, 1).unwrap();
+    let client = engine.client();
+    let mut keys = (0u32..)
+        .map(u32::to_le_bytes)
+        .filter(|k| client.owner(k) == 1);
+    let a = keys.next().unwrap();
+    let b = keys.next().unwrap();
+    let c = keys.next().unwrap();
+    exchange_on(engine, &[
+        &[b"SET",&a,b"old",b"EX",b"50"],
+        &[b"mset",&a,b"first",&b,b"",&a,b"\xff\0"],
+        &[b"PTTL",&a], &[b"mget",&b,&c,&a,&a],
+        &[b"EXISTS",&a,&b,&c,&a], &[b"DEL",&a,&a,&b,&c],
+        &[b"MGET",&a], &[b"PING"]
+    ],b"", b"+OK\r\n+OK\r\n:-1\r\n*4\r\n$0\r\n\r\n$-1\r\n$2\r\n\xff\0\r\n$2\r\n\xff\0\r\n:3\r\n:2\r\n*1\r\n$-1\r\n+PONG\r\n", 2);
+}
+
+#[test]
+fn multi_arity_and_reply_limit_keep_connection_usable() {
+    let big = vec![0; MAX_FRAME / 2 + 1];
+    exchange(&[&[b"SET",b"k",&big], &[b"MGET",b"k",b"k"], &[b"MGET"], &[b"MSET",b"k",b"v",b"x"], &[b"PING"]],
+        b"", b"+OK\r\n-ERR MGET response too large\r\n-ERR wrong number of arguments\r\n-ERR wrong number of arguments\r\n+PONG\r\n");
+}
+
+#[test]
+fn multi_oom_does_not_apply_prefix_or_close_pipeline() {
+    use beecache::storage::{DEFAULT_TICK, Shard};
+    let mut probe = Shard::new();
+    probe.set(b"a", b"old").unwrap();
+    let budget = probe.memory_usage().accounted_bytes;
+    let engine = Engine::start_with_budget(1, 1, DEFAULT_TICK, budget).unwrap();
+    exchange_on(engine, &[
+        &[b"SET",b"a",b"old"],
+        &[b"MSET",b"a",b"new",b"b",&vec![1;budget]],
+        &[b"MGET",b"a",b"b"], &[b"PING"],
+    ],b"",b"+OK\r\n-OOM command not allowed when used memory > 'maxmemory'.\r\n*2\r\n$3\r\nold\r\n$-1\r\n+PONG\r\n",1);
 }

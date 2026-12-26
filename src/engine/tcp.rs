@@ -1,5 +1,5 @@
 //! Loopback TCP transport. The protocol handler runs on the owning worker.
-use super::{Client, Command, Engine, Error, SetCondition, Shard};
+use super::{Batch, BatchReply, Client, Command, Engine, Error, SetCondition, Shard};
 use bytes::Bytes;
 use std::time::Duration;
 use std::{
@@ -104,6 +104,32 @@ impl Session {
         } else {
             self.client.exists(key).await
         }
+    }
+}
+
+impl Session {
+    pub async fn batch(&mut self, op: Batch, args: &[Bytes]) -> Result<BatchReply, Error> {
+        let stride = if op == Batch::Set { 2 } else { 1 };
+        if args.is_empty() || args.len() > 15 || !args.len().is_multiple_of(stride) {
+            return Ok(BatchReply::InvalidArguments);
+        }
+        let owner = self.client.owner(&args[0]);
+        if args
+            .iter()
+            .step_by(stride)
+            .skip(1)
+            .any(|key| self.client.owner(key) != owner)
+        {
+            return Ok(BatchReply::CrossSlot);
+        }
+        if self.local(&args[0])? {
+            return Ok(op.execute(&mut self.shard.borrow_mut(), args)?);
+        }
+        let (tx, rx) = oneshot::channel();
+        self.client
+            .enqueue(owner, Command::Batch(op, args.to_vec(), tx))
+            .await?;
+        Ok(rx.await.map_err(|_| Error::WorkerUnavailable)??)
     }
 }
 

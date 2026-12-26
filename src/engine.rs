@@ -1,5 +1,7 @@
 //! Fixed worker pool with one private shard per OS thread.
+mod batch;
 pub mod tcp;
+pub use batch::{Batch, BatchReply};
 use std::{
     cell::RefCell,
     hash::{BuildHasher, RandomState},
@@ -62,6 +64,11 @@ impl From<WriteError> for Error {
 }
 
 enum Command {
+    Batch(
+        Batch,
+        Vec<Bytes>,
+        oneshot::Sender<Result<BatchReply, WriteError>>,
+    ),
     Set(
         Bytes,
         Bytes,
@@ -88,6 +95,9 @@ impl Command {
         match self {
             Self::Set(k, v, condition, ttl, tx) => {
                 let _ = tx.send(shard.set_with_options(&k, v, condition, ttl));
+            }
+            Self::Batch(op, args, tx) => {
+                let _ = tx.send(op.execute(shard, &args));
             }
             Self::Get(k, tx) => {
                 let _ = tx.send(shard.get(&k).cloned());
@@ -159,6 +169,11 @@ impl Router {
 pub struct Client(Arc<Router>);
 
 impl Client {
+    /// Process-local routing only. Ownership can change on restart.
+    pub fn owner(&self, key: &[u8]) -> usize {
+        self.0.owner(key)
+    }
+
     async fn request<T>(
         &self,
         key: Bytes,

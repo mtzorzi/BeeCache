@@ -106,6 +106,12 @@ def smoke(endpoint):
         exchange(first, request(b"TTL", key), b":-1\r\n")
         exchange(first, request(b"EXPIRE", key, b"0"), b":1\r\n")
         exchange(first, request(b"PTTL", key), b":-2\r\n")
+        # Duplicate keys always share one owner, even with randomized routing.
+        wire = (request(b"MSET", key, b"old", key, b"\xff") +
+                request(b"MGET", key, key) + request(b"EXISTS", key, key) +
+                request(b"DEL", key, key) + request(b"PING"))
+        first.sendall(wire[:5])
+        exchange(first, wire[5:], b"+OK\r\n*2\r\n$1\r\n\xff\r\n$1\r\n\xff\r\n:2\r\n:1\r\n+PONG\r\n")
         first.shutdown(socket.SHUT_WR)
         if first.recv(1):
             raise ValueError("unexpected trailing response")

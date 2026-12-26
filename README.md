@@ -19,8 +19,33 @@ BeeCache is an independent open-source engineering project to build a high-perfo
 ## Current implementation
 
 The loopback server supports RESP2 PING, SET, GET, DEL, EXISTS, EXPIRE, TTL,
-PTTL and PERSIST. Key commands operate on one key. Use synthetic data for
+PTTL, PERSIST, MGET and MSET. Use synthetic data for
 local development. Authentication and persistence are still pending.
+
+### Pipelines and multi-key commands
+
+Send consecutive RESP2 requests without waiting between writes. Each connection
+executes one command at a time and writes its reply before the next command.
+Other clients can run between commands. A pipeline is not a transaction.
+
+| Command | Same-shard behavior |
+| --- | --- |
+| MGET key [key ...] | Return an array in request order, including duplicates. Missing or expired keys return null. Empty values stay empty. |
+| MSET key value [key value ...] | Write all pairs together and clear their TTLs. Last value wins for repeated keys. Return OK or reject the whole write. |
+| EXISTS key [key ...] | Count each occurrence of a live key. |
+| DEL key [key ...] | Count each live key removed once. |
+
+**All keys in one command must map to the same worker.** Mixed owners return
+`-CROSSSLOT keys belong to different shards` before any access. The connection
+remains usable. Routing is randomized at startup, with no Redis Cluster slot
+or hash-tag support. With multiple workers, even two ordinary keys may fail
+this check. Use individual commands if independent execution is acceptable.
+A single-worker Engine accepts arbitrary key combinations.
+
+The 1 MiB frame and 16 argument limits include the command. This allows
+15 keys or seven MSET pairs. MGET also caps combined value bytes at 1 MiB,
+counting duplicates. Larger replies return a command error. Oversized or
+malformed frames close the connection. See the [batch plan](docs/plans/014-multi-key.md).
 
 ### Storage budget
 

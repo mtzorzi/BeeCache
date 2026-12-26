@@ -1,4 +1,4 @@
-//! RESP2 request framing and reply encoding for the initial single-key commands.
+//! RESP2 request framing and reply encoding for the supported commands.
 //! Requests are nonempty arrays of non-null bulk strings. See
 //! <https://redis.io/docs/latest/develop/reference/protocol-spec/>.
 
@@ -167,12 +167,13 @@ impl Decoder {
     }
 }
 
-/// Only the reply types needed by PING, SET, GET, DEL and EXISTS.
+/// Supported RESP2 replies.
 pub enum Reply<'a> {
     Simple(&'a str),
     Error(&'a str),
     Integer(i64),
     Bulk(Option<&'a [u8]>),
+    Values(&'a [Option<Bytes>]),
 }
 
 impl Reply<'_> {
@@ -191,6 +192,13 @@ impl Reply<'_> {
                 out.extend_from_slice(line.as_bytes());
             }
             Self::Integer(n) => write!(out, ":{n}").expect("infallible buffer formatting"),
+            Self::Values(values) => {
+                write!(out, "*{}\r\n", values.len()).expect("infallible buffer formatting");
+                for value in *values {
+                    Self::Bulk(value.as_deref()).encode(out)?;
+                }
+                return Ok(());
+            }
             Self::Bulk(None) => out.extend_from_slice(b"$-1"),
             Self::Bulk(Some(data)) => {
                 write!(out, "${}\r\n", data.len()).expect("infallible buffer formatting");

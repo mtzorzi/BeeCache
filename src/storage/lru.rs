@@ -88,7 +88,8 @@ impl Lru {
     pub(super) fn victims(
         &self,
         entries: &Table,
-        protected: &[u8],
+        protected: &[&[u8]],
+        minimum: usize,
         needed: usize,
     ) -> Result<Victims, WriteError> {
         let mut plan = Victims::default();
@@ -98,14 +99,14 @@ impl Lru {
                 break;
             };
             pos = node.next;
-            if node.key.as_ref() == protected {
+            if protected.contains(&node.key.as_ref()) {
                 continue;
             }
             let row: &Entry = &entries[&node.key];
             plan.keys.push(node.key.clone());
             // Removing a row retains the vector's backing allocation.
             plan.bytes += row.removable_bytes(node.key.len());
-            if plan.bytes >= needed {
+            if plan.keys.len() >= minimum && plan.bytes >= needed {
                 return Ok(plan);
             }
         }
