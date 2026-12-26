@@ -25,7 +25,8 @@ decision, link the superseding ADR. Deferred records have no approved version.
 | [010](010-security.md) | Security | Accepted | v1 |
 | [011](011-testing.md) | Tests and benchmarks | Accepted | v1 |
 | [012](012-hybrid-storage.md) | Hybrid storage and optional persistence | Deferred | — |
-| [013](013-availability.md) | Replication and availability | Deferred | — |
+| [013](013-availability.md) | Active-Active Replication & High Availability | Deferred | — |
 | [014](014-release-engineering.md) | Release Engineering & OCI Distribution | Accepted | v1 |
-| [015](015-kubernetes.md) | Kubernetes Deployment & Helm Distribution | Accepted | v1 |
+| [015](015-kubernetes.md) | Kubernetes Deployment & Helm Distribution | Accepted | v2 |
 | [016](016-memory-compression.md) | Adaptive Memory Compression | Deferred | — |
+| [017](017-gateway.md) | BeeCache Gateway: Intelligent Routing & Multi-Level Caching | Deferred | — |
