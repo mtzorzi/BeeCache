@@ -62,20 +62,38 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 - [ ] Validate and publish the [OCI Helm chart](docs/adr/015-kubernetes.md) alongside the official [ADR-014 artifacts](docs/adr/014-release-engineering.md) after approval.
 - [ ] Publish V0.1 only after the above acceptance checks, with GPL source and notices.
 
+## Architectural direction
+
+These areas imply no dates, release commitments or fixed sequence.
+The standalone milestones above remain the priority.
+
+### BeeCache Core
+
+Deliver the standalone server, review the architecture, benchmark, optimize
+measured bottlenecks and release V0.1 subject to the existing gates.
+
 ## Future (not part of V0.1)
 
-- Hybrid memory/SSD storage and optional crash-recoverable durability.
-- [Adaptive Memory Compression](docs/adr/016-memory-compression.md) for cache values, deferred pending safety and performance evidence.
-- [Replication and high availability](#future--distributed-beecache).
-- More protocol capabilities only when justified by real cache use cases.
-- Advanced I/O, memory layout, admission and dynamic tuning only with evidence.
+Each direction needs separate review. Extend the protocol only for real
+cache use cases. Require evidence for advanced I/O, memory layout, admission
+and dynamic tuning.
 
-### Future — Distributed BeeCache
+### Storage Evolution
 
-Deferred under [ADR-013](docs/adr/013-availability.md). Each area needs
-separate design approval.
+Evaluate [adaptive memory compression](docs/adr/016-memory-compression.md),
+[hybrid RAM/SSD and optional crash-recoverable persistence](docs/adr/012-hybrid-storage.md).
 
-- Cluster membership, automatic discovery and gossip protocol.
-- Replication, high availability and automatic failover.
-- Distributed sharding, dynamic topology and rebalancing.
-- Clustered Kubernetes deployment.
+### BeeCache Cluste
+
+Explore gossip and automatic discovery, leaderless Active-Active replication,
+conflict resolution and anti-entropy for high availability. Evaluate
+distributed partitioning, dynamic topology and controlled rebalancing
+under [ADR-013](docs/adr/013-availability.md).
+
+### BeeCache Gateway
+
+Explore intelligent routing with a Partition Routing Table, an optional
+hot data microcache and configurable write policies unde
+[ADR-017](docs/adr/017-gateway.md). Consider future integrations with
+Envoy Gateway and NGINX. See [ADR-015](docs/adr/015-kubernetes.md) fo
+future Cluster and Gateway deployment options.

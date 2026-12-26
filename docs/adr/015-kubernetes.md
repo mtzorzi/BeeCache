@@ -107,3 +107,23 @@ CI minimal and human authorization mandatory.
 
 Clustered deployment requires future decisions under
 [ADR-013](013-availability.md). The initial chart contains no cluster settings.
+
+## Future deployment options
+
+The v2 revision preserves the standalone chart contract. It remains
+unchanged. Neither option requires a Kubernetes Operator or custom CRDs.
+
+- **[BeeCache Cluster](013-availability.md)**. Evaluate a StatefulSet with
+  headless Service DNS discovery, separate authenticated and encrypted
+  internal communication and a client Service for ready endpoints. Assess
+  a PodDisruptionBudget and topology spread constraints. Coordinate scaling
+  and rolling upgrades with version compatibility checks, replica health,
+  catch-up and draining. Verify ownership transfer before removal and pause
+  on insufficient coverage.
+- **[BeeCache Gateway](017-gateway.md)**. Evaluate an independent Helm chart
+  with a Deployment, multiple replicas, ClusterIP, per-Pod resource
+  auto-tuning and independent horizontal scaling. Local state is disposable
+  after draining requests only when no writes are pending. With write-behind,
+  stop admission and verify delivery or safe handoff before planned removal.
+  Block planned scale-down if pending work cannot be secured. A termination
+  grace period cannot prevent loss on a crash.
