@@ -64,7 +64,11 @@ impl Shard {
         let map_bytes = self.entries.allocation_size();
         let (events, event_key_bytes, event_metadata_bytes, wheel_slot_bytes) = self.wheel.usage();
         let key_header_bytes = layout::<[usize; 2]>(entries);
-        let eviction_index_bytes = self.sieve.as_ref().map_or(0, |index| index.bytes());
+        let eviction_index_bytes = match &self.index {
+            super::Index::None => 0,
+            super::Index::Sieve(index) => index.bytes(),
+            super::Index::Lru(index) => index.borrow().bytes(),
+        };
         let estimated_overhead_bytes = [
             key_header_bytes,
             eviction_index_bytes,
@@ -104,10 +108,10 @@ pub(super) fn verify(s: &Shard) {
     let map_bytes = s.entries.allocation_size();
     let payload_bytes = key_bytes + value_bytes;
     let key_header_bytes = entries * KEY_HEADER;
-    let eviction_index_bytes = if s.sieve.is_some() {
-        entries * super::sieve::INDEX_BYTES
-    } else {
-        0
+    let eviction_index_bytes = match &s.index {
+        super::Index::None => 0,
+        super::Index::Sieve(_) => entries * super::sieve::INDEX_BYTES,
+        super::Index::Lru(index) => index.borrow().nodes.capacity() * size_of::<super::lru::Node>(),
     };
     let accounted_bytes = std::mem::size_of_val(s)
         + key_header_bytes

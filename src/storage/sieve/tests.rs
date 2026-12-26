@@ -13,10 +13,17 @@ fn filled(keys: &[u8]) -> Shard {
     s
 }
 
+fn sieve(s: &Shard) -> &Sieve {
+    let crate::storage::Index::Sieve(index) = &s.index else {
+        panic!("expected SIEVE")
+    };
+    index
+}
+
 fn check(s: &Shard) {
     verify(s);
     assert!(s.memory_usage().accounted_bytes <= s.budget);
-    let order = &s.sieve.as_ref().unwrap().order;
+    let order = &sieve(s).order;
     assert_eq!(order.len(), s.len());
     for (key, row) in &s.entries {
         assert!(Arc::ptr_eq(key, &order[&row.sequence]));
@@ -161,17 +168,7 @@ fn expiry_before_eviction_and_no_stale_events() {
             tokio::time::advance(DEFAULT_TICK).await;
             s.set(b"a", b"fresh").unwrap();
             assert!(!s.entries[b"a".as_slice()].visited.load(Relaxed));
-            assert_eq!(
-                s.sieve
-                    .as_ref()
-                    .unwrap()
-                    .order
-                    .last_key_value()
-                    .unwrap()
-                    .1
-                    .as_ref(),
-                b"a"
-            );
+            assert_eq!(sieve(&s).order.last_key_value().unwrap().1.as_ref(), b"a");
             s.change_ttl(b"a", Some(DEFAULT_TICK)).unwrap();
             tokio::time::advance(DEFAULT_TICK).await;
             assert_eq!(s.reclaim(), 1);
@@ -212,7 +209,10 @@ fn reserved_slots_absorb_tombstones_under_fixed_budget() {
 #[test]
 fn sequence_exhaustion_fails_closed_but_permits_live_updates() {
     let mut s = filled(b"ab");
-    s.sieve.as_mut().unwrap().last = u64::MAX;
+    let crate::storage::Index::Sieve(index) = &mut s.index else {
+        unreachable!()
+    };
+    index.last = u64::MAX;
     assert_eq!(s.set(b"c", b"v"), Err(OutOfMemory));
     assert_eq!(s.len(), 2);
     s.set(b"a", b"x").unwrap();
@@ -275,7 +275,7 @@ fn live_update_retains_order_and_marks_hit_while_condition_miss_does_neither() {
 #[test]
 fn reserve_and_growth_agree_at_rounding_boundaries() {
     for text in ["0", "0.001", "3.125", "6.25", "12.5", "25", "50", "99.999"] {
-        let mut index = Sieve::new(text.parse().unwrap());
+        let mut index = Headroom::new(text.parse().unwrap());
         for rows in [1, 112, 127, 128, 129, 196, 197, 224, 225, 28672, 30001] {
             let requested = index.reservation(rows).unwrap();
             index.table_changed(requested);
@@ -284,7 +284,7 @@ fn reserve_and_growth_agree_at_rounding_boundaries() {
             assert!(index.row_limit < rows);
         }
     }
-    let index = Sieve::new("99.999".parse().unwrap());
+    let index = Headroom::new("99.999".parse().unwrap());
     assert_eq!(index.reservation(usize::MAX), Err(OutOfMemory));
 }
 

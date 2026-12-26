@@ -38,7 +38,7 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 - [x] Task 011 — [Memory Budgets and Noeviction](docs/plans/011-memory-budgets.md). Enforce per-shard budgets.
 - [x] Task 011.01 — [Local Security Review & Review Availability Policy](docs/plans/011.01-local-security-review.md).
 - [x] Task 012 — [SIEVE Eviction](docs/plans/012-sieve-eviction.md). Opt-in per shard, with bounded victim selection.
-- [ ] Task 013 — Exact LRU Eviction per shard.
+- [x] Task 013 — [Exact LRU Eviction per shard](docs/plans/013-exact-lru.md).
 - [x] Pipelining baseline — Process RESP2 requests sequentially and preserve effects and reply order on each connection ([server tests](src/server/tests.rs)).
 - [ ] Task 014 — Pipelining and multi-key operations. Specify and test cross-shard semantics and reply ordering before enabling multi-key commands ([ADR-008](docs/adr/008-networking.md)).
 - [x] Enforce fixed connection and worker queue limits at [startup](src/main.rs) and bound incoming [RESP2 frames](src/server.rs).

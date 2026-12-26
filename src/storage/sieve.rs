@@ -8,6 +8,7 @@ pub enum EvictionPolicy {
     #[default]
     NoEviction,
     Sieve(SieveReserve),
+    Lru,
 }
 
 /// Thousandths of a percentage point. Parse percentages without a percent sign.
@@ -55,10 +56,14 @@ impl std::str::FromStr for SieveReserve {
 
 #[derive(Default)]
 pub(super) struct Sieve {
-    reserve: SieveReserve,
     order: BTreeMap<u64, Arc<[u8]>>,
     last: u64,
     hand: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Headroom {
+    reserve: SieveReserve,
     // Derived from a fresh table. Tombstones can lower reported capacity
     // during churn without changing the allocated layout.
     row_limit: usize,
@@ -68,7 +73,7 @@ const HEADROOM_THRESHOLD: usize = 128;
 
 pub(super) const INDEX_BYTES: usize = size_of::<(u64, Arc<[u8]>)>();
 
-impl Sieve {
+impl Headroom {
     pub(super) fn new(reserve: SieveReserve) -> Self {
         Self {
             reserve,
@@ -97,7 +102,9 @@ impl Sieve {
         let required = (count - 1) as u128 * SCALE / usable + 1;
         usize::try_from(required).map_err(|_| WriteError::OutOfMemory)
     }
+}
 
+impl Sieve {
     pub(super) fn insert(&mut self, key: Arc<[u8]>) -> u64 {
         // Admission checks for exhaustion before any live victim is removed.
         self.last += 1;
@@ -139,7 +146,13 @@ impl Shard {
         protected: &[u8],
         needed: usize,
     ) -> Result<Victims, WriteError> {
-        let index = self.sieve.as_mut().ok_or(WriteError::OutOfMemory)?;
+        let index = match &mut self.index {
+            super::Index::Sieve(index) => index,
+            super::Index::Lru(index) => {
+                return index.get_mut().victims(&self.entries, protected, needed);
+            }
+            super::Index::None => return Err(WriteError::OutOfMemory),
+        };
         let mut victims = Victims::default();
         let mut second = Vec::new();
         let mut work = BATCH;
@@ -186,8 +199,12 @@ impl Shard {
 
 impl super::Entry {
     pub(super) fn charge(&self, key_len: usize) -> usize {
+        self.removable_bytes(key_len) + INDEX_BYTES
+    }
+
+    pub(super) fn removable_bytes(&self, key_len: usize) -> usize {
         let event = self.deadline.map_or(0, |_| wheel::event_bytes(key_len));
-        key_len + self.value.len() + event + INDEX_BYTES + super::accounting::KEY_HEADER
+        key_len + self.value.len() + event + super::accounting::KEY_HEADER
     }
 }
 

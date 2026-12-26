@@ -23,13 +23,13 @@ All sizes use the current target layout in bytes. Counts are physical.
 - E counts scheduled events. T = E × size_of::<(Instant, Box<[u8]>)>().
   C sums lengths of their independent boxed key copies.
 - H = key_header_bytes estimates two usize counters per Arc allocation
-  for both policies. I = eviction_index_bytes charges one (u64, Arc<[u8]>)
-  tuple per SIEVE row, zero with noeviction. The index shares the key
+  for all policies. I = eviction_index_bytes charges one (u64, Arc<[u8]>)
+  tuple per SIEVE row, allocated node capacity for LRU and zero with noeviction. The index shares the key
   allocation. The map and index do not each charge the same key bytes.
 - estimated_overhead_bytes = S + M + W + T + C + H + I.
   accounted_bytes = P + estimated_overhead_bytes. Never add the metadata
   subtotal again. A fresh shard costs S + W. Deleting its last key can leave
-  M allocated.
+  M and LRU slots allocated.
 
 ## Ownership and limits
 
@@ -87,7 +87,7 @@ No operating system allocation guarantee follows from successful admission.
    EXPIRE and PERSIST retain the value. Equality with the budget fits.
 3. A vacant insertion with no guaranteed spare capacity may need growth.
    Check the lower bound of one row per entry before reserving. Use
-   try_reserve on an empty candidate for N + 1 rows plus applicable SIEVE headroom, with the same hasher.
+   try_reserve on an empty candidate for N + 1 rows plus applicable eviction headroom, with the same hasher.
    Substitute its measured allocation for M. Remember one rejected layout
    by requested count so repeated insufficient offers skip reservation.
    Recheck actual allocation on acceptance. Reservation failure leaves
@@ -95,7 +95,7 @@ No operating system allocation guarantee follows from successful admission.
 4. On pressure process at most 128 wheel events, including due deadlines
    in the unfinished tick without skipping future deadlines. Reproject once
    if events were processed. Expired rows may remain after OOM. More writes
-   can succeed after a later tick or DEL. Only SIEVE can continue to victim selection.
+   can succeed after a later tick or DEL. SIEVE and LRU can continue to victim selection.
 5. Transfer rows only after successful admission. Growth rehashes existing
    rows in linear time and transiently holds both tables. Routine projections
    use constant-time counters and expected constant-time map lookups plus
@@ -107,6 +107,26 @@ InvalidExpiration and condition misses remain distinct. RESP2 OOM leaves
 live values and deadlines intact. PERSIST, DEL, reads and smaller writes
 remain usable. Allocation failures inside infallible Rust operations such
 as copying Bytes or growing B-tree nodes can still terminate the process.
+
+## Exact LRU under pressure
+
+[Task 013](../plans/013-exact-lru.md) maintains a doubly linked list in
+a dense vector. Each allocated slot costs one Arc slice handle and two
+usize links, even when empty. Growth preflights both allocations and
+moves nodes in linear time. Old and new buffers can coexist temporarily.
+Deletion repairs the moved last node and retains capacity for reuse.
+Small values can therefore reach the budget sooner than expected.
+
+Live GET and EXISTS hits and successful SET promote in constant time
+after lookup. Metadata operations leave order intact. The owner scans
+at most 128 positions from oldest to newest, skipping the write target.
+Insufficient reclaimable bytes cause OOM before any live removal.
+LRU uses the default 12.5% table headroom with the same small-table
+exception as SIEVE. The SIEVE setting has no effect on LRU.
+
+The owner borrows recency through RefCell only during synchronous work.
+Shard remains Send but loses Sync for all policies. Rust callers sharing
+a shard across threads should route requests through Engine clients.
 
 ## SIEVE under pressure
 

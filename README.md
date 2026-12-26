@@ -48,7 +48,7 @@ empty shard overhead.
 
 ### Eviction policy
 
-BEECACHE_EVICTION accepts `noeviction` (default) or `sieve`. Any other
+BEECACHE_EVICTION accepts `noeviction` (default), `sieve` or `lru`. Any other
 value fails startup. The default rejects over-budget writes without
 evicting live keys. To allow live eviction, run
 
@@ -63,6 +63,18 @@ An oversized write or exhausted scan can return RESP2 OOM. The connection
 stays usable. Failed NX/XX conditions return null. Neither outcome removes
 live values or changes their deadlines.
 
+For exact LRU, run
+
+```sh
+BEECACHE_EVICTION=lru BEECACHE_STORAGE_BYTES=32M cargo run --locked --release
+```
+
+Each shard evicts its least recently used eligible key first. Successful
+GET, EXISTS and SET move a key to the newest position. TTL operations,
+misses and rejected writes leave recency unchanged. LRU uses the same
+bounded pressure checks as SIEVE and fixes its slot reserve at 12.5%
+above the small-table floor. The reserve applies to slots, not bytes.
+
 Set `BEECACHE_SIEVE_RESERVE_PERCENT` at startup to adjust the share of
 usable table slots kept for churn. The SIEVE default is 12.5%. For example,
 to use 6.25%:
@@ -75,14 +87,14 @@ Use 0 through 99.999 without a percent sign, with up to three decimal
 places and a dot or comma. Zero disables the extra reserve and may increase
 rebuilds. High values can force earlier growth or eviction. Small tables
 retain up to 127 slots without a reserve. SIEVE rejects malformed settings
-at startup. Noeviction ignores this variable. The byte budget is unchanged.
+at startup. LRU and noeviction ignore this variable. The byte budget is unchanged.
 
-Rust callers can select `EvictionPolicy::Sieve(Default::default())` or
+Rust callers can select `EvictionPolicy::Lru`, `EvictionPolicy::Sieve(Default::default())` or
 `EvictionPolicy::Sieve("6.25".parse()?)` with
 `Engine::start_with_policy` or `Shard::with_policy`. Existing constructors
-retain noeviction. Both policies account for shared key headers and a
-larger row layout. Previous byte limits can hold fewer entries. SIEVE
-also reserves slots for churn. Read the [storage model](docs/architecture/MEMORY.md)
+retain noeviction. All policies account for shared key headers and a
+larger row layout. Previous byte limits can hold fewer entries. SIEVE and LRU
+also reserve slots for churn. Read the [storage model](docs/architecture/MEMORY.md)
 before sizing a deployment. Process memory can exceed this budget.
 
 ### Conditional SET

@@ -8,11 +8,12 @@ pub enum WriteError {
     OutOfMemory,
 }
 
-type Table = HashMap<Arc<[u8]>, Entry, RandomState>;
+pub(super) type Table = HashMap<Arc<[u8]>, Entry, RandomState>;
 
 struct Projection {
     bytes: usize,
     replacement: Option<Table>,
+    nodes: Option<Vec<lru::Node>>,
 }
 
 fn reserve_table(hasher: RandomState, count: usize) -> Result<Table, WriteError> {
@@ -34,10 +35,17 @@ impl Shard {
     pub(crate) fn configured(tick: Duration, bytes: usize, policy: EvictionPolicy) -> Option<Self> {
         let mut shard = Self::with_tick(tick);
         shard.budget = bytes;
-        shard.sieve = match policy {
-            EvictionPolicy::NoEviction => None,
-            EvictionPolicy::Sieve(reserve) => Some(sieve::Sieve::new(reserve)),
-        };
+        match policy {
+            EvictionPolicy::NoEviction => {}
+            EvictionPolicy::Sieve(reserve) => {
+                shard.index = Index::Sieve(sieve::Sieve::default());
+                shard.headroom = Some(sieve::Headroom::new(reserve));
+            }
+            EvictionPolicy::Lru => {
+                shard.index = Index::Lru(RefCell::new(lru::Lru::new()));
+                shard.headroom = Some(sieve::Headroom::default());
+            }
+        }
         (shard.memory_usage().accounted_bytes <= bytes).then_some(shard)
     }
 
@@ -53,7 +61,7 @@ impl Shard {
         expires: bool,
         now: Instant,
     ) -> Result<usize, WriteError> {
-        if self.sieve.as_ref().is_some_and(|index| !index.can_insert())
+        if matches!(&self.index, Index::Sieve(index) if !index.can_insert())
             && !self.entries.get(key).is_some_and(|row| row.live(now))
         {
             return Err(WriteError::OutOfMemory);
@@ -68,14 +76,14 @@ impl Shard {
             return Ok(self.commit_layout(projected));
         }
         // A saturated wheel batch may have more expired rows to reclaim.
-        if self.sieve.is_none() || reclaimed == BATCH {
+        if matches!(self.index, Index::None) || reclaimed == BATCH {
             return Err(WriteError::OutOfMemory);
         }
         self.evict_for(key, value_len, expires)
     }
 
     fn reservation(&self, rows: usize) -> Result<usize, WriteError> {
-        self.sieve
+        self.headroom
             .as_ref()
             .map_or(Ok(rows), |index| index.reservation(rows))
     }
@@ -89,10 +97,17 @@ impl Shard {
         let total = self.projected_bytes(key, value_len, expires)?;
         let map = self.entries.allocation_size();
         let usage = self.memory_usage();
-        let fixed = size_of::<Shard>() + usage.wheel_slot_bytes + map;
+        let retained = if matches!(self.index, Index::Lru(_)) {
+            usage.eviction_index_bytes
+        } else {
+            0
+        };
+        let fixed = size_of::<Shard>() + usage.wheel_slot_bytes + map + retained;
         let needed = total.saturating_sub(self.budget);
         let target = self.entries.get(key);
-        let protected = target.map_or(0, |row| row.charge(key.len()));
+        let protected = target.map_or(0, |row| {
+            row.removable_bytes(key.len()) + self.index.row_bytes()
+        });
         if needed > usage.accounted_bytes - fixed - protected {
             return Err(WriteError::OutOfMemory);
         }
@@ -122,17 +137,26 @@ impl Shard {
             return Ok(self.commit_layout(Projection {
                 bytes,
                 replacement: Some(table),
+                nodes: None,
             }));
         }
         Ok(bytes)
     }
 
     fn commit_layout(&mut self, projected: Projection) -> usize {
+        if let Some(mut nodes) = projected.nodes {
+            let Index::Lru(index) = &mut self.index else {
+                unreachable!()
+            };
+            nodes.append(&mut index.get_mut().nodes);
+            index.get_mut().nodes = nodes;
+            self.rejected_layout = None;
+        }
         if let Some(mut next) = projected.replacement {
             for (k, v) in self.entries.drain() {
                 next.insert(k, v);
             }
-            if let Some(index) = &mut self.sieve {
+            if let Some(index) = &mut self.headroom {
                 index.table_changed(next.capacity());
             }
             self.entries = next;
@@ -157,13 +181,7 @@ impl Shard {
             total = total
                 .checked_add(key.len())
                 .and_then(|n| n.checked_add(accounting::KEY_HEADER))
-                .and_then(|n| {
-                    n.checked_add(if self.sieve.is_some() {
-                        sieve::INDEX_BYTES
-                    } else {
-                        0
-                    })
-                })
+                .and_then(|n| n.checked_add(self.index.row_bytes()))
                 .ok_or(WriteError::OutOfMemory)?;
         }
         total = total
@@ -189,13 +207,14 @@ impl Shard {
         }
         let spare = self.entries.len() < self.entries.capacity()
             && !self
-                .sieve
+                .headroom
                 .as_ref()
                 .is_some_and(|index| index.at_limit(self.entries.len()));
         if spare || self.entries.contains_key(key) {
             return Ok(Some(Projection {
                 bytes: total,
                 replacement: None,
+                nodes: None,
             }));
         }
         let count = self.reservation(self.entries.len() + 1)?;
@@ -219,9 +238,37 @@ impl Shard {
             self.rejected_layout = Some((count, next.allocation_size()));
             return Ok(None);
         }
+        let mut bytes = base + next.allocation_size();
+        let mut nodes = None;
+        if let Index::Lru(index) = &mut self.index {
+            let lru = index.get_mut();
+            if next.capacity() > lru.nodes.capacity() {
+                // Preflight the new backing store before changing either index.
+                let without_slots = bytes - lru.bytes();
+                let available = self.budget - without_slots;
+                if next.capacity() > available / size_of::<lru::Node>() {
+                    // Base already includes the retained slots. Cache only the extra cost.
+                    self.rejected_layout = next
+                        .capacity()
+                        .checked_mul(size_of::<lru::Node>())
+                        .and_then(|cost| next.allocation_size().checked_add(cost - lru.bytes()))
+                        .map(|required| (count, required));
+                    return Ok(None);
+                }
+                let mut slots = Vec::<lru::Node>::new();
+                if slots.try_reserve_exact(next.capacity()).is_err()
+                    || slots.capacity() > available / size_of::<lru::Node>()
+                {
+                    return Ok(None);
+                }
+                bytes = without_slots + slots.capacity() * size_of::<lru::Node>();
+                nodes = Some(slots);
+            }
+        }
         Ok(Some(Projection {
-            bytes: base + next.allocation_size(),
+            bytes,
             replacement: Some(next),
+            nodes,
         }))
     }
 }

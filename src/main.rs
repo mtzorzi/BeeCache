@@ -87,6 +87,7 @@ fn eviction_policy(
     use std::env::VarError::NotPresent;
     match name.as_deref() {
         Err(NotPresent) | Ok("noeviction") => Ok(EvictionPolicy::NoEviction),
+        Ok("lru") => Ok(EvictionPolicy::Lru),
         Ok("sieve") => {
             const INVALID: &str = "BEECACHE_SIEVE_RESERVE_PERCENT must be between 0 and 99.999 with at most three decimal places";
             let percent = match reserve {
@@ -96,7 +97,7 @@ fn eviction_policy(
             };
             Ok(EvictionPolicy::Sieve(percent))
         }
-        _ => Err("BEECACHE_EVICTION must be noeviction or sieve"),
+        _ => Err("BEECACHE_EVICTION must be noeviction, sieve or lru"),
     }
 }
 
@@ -111,7 +112,11 @@ fn sieve_requires_explicit_selection() {
         eviction_policy(Ok("noeviction".into()), Ok("bad".into())),
         Ok(EvictionPolicy::NoEviction)
     );
-    for invalid in ["", "lru", "SIEVE", "sieve "] {
+    assert_eq!(
+        eviction_policy(Ok("lru".into()), Ok("bad".into())),
+        Ok(EvictionPolicy::Lru)
+    );
+    for invalid in ["", "random", "SIEVE", "sieve "] {
         assert!(eviction_policy(Ok(invalid.into()), Err(NotPresent)).is_err());
     }
     assert!(eviction_policy(Err(NotUnicode("bad".into())), Err(NotPresent)).is_err());
