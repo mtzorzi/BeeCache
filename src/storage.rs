@@ -1,6 +1,7 @@
 //! Binary in-memory storage for a single worker.
 mod accounting;
 mod budget;
+mod lru;
 mod sieve;
 mod wheel;
 pub use accounting::MemoryUsage;
@@ -11,6 +12,7 @@ pub use sieve::{EvictionPolicy, SieveReserve};
 use bytes::Bytes;
 use hashbrown::{HashMap, hash_map::EntryRef};
 use std::{
+    cell::RefCell,
     hash::RandomState,
     sync::{
         Arc,
@@ -33,6 +35,7 @@ pub enum SetCondition {
 }
 
 struct Entry {
+    // SIEVE insertion ID or dense LRU slot.
     sequence: u64,
     // Keep shared reads possible without synchronizing payloads. Only
     // the owner with exclusive shard access can consume a second chance.
@@ -47,10 +50,36 @@ impl Entry {
     }
 }
 
+enum Index {
+    None,
+    Sieve(sieve::Sieve),
+    Lru(RefCell<lru::Lru>),
+}
+
+impl Index {
+    fn remove(&mut self, id: u64, entries: &mut budget::Table) {
+        match self {
+            Self::None => {}
+            Self::Sieve(index) => index.remove(id),
+            Self::Lru(index) => index.get_mut().remove(id, entries),
+        }
+    }
+
+    fn row_bytes(&self) -> usize {
+        // LRU slot allocation survives removal and is charged separately.
+        if matches!(self, Self::Sieve(_)) {
+            sieve::INDEX_BYTES
+        } else {
+            0
+        }
+    }
+}
+
 /// An independent collection of binary entries with a fixed storage budget.
 pub struct Shard {
     entries: HashMap<Arc<[u8]>, Entry, RandomState>,
-    sieve: Option<sieve::Sieve>,
+    index: Index,
+    headroom: Option<sieve::Headroom>,
     budget: usize,
     rejected_layout: Option<(usize, usize)>,
     payload: Payload,
@@ -70,7 +99,8 @@ impl Shard {
 
     pub(crate) fn with_tick(tick: Duration) -> Self {
         Self {
-            sieve: None,
+            index: Index::None,
+            headroom: None,
             entries: HashMap::with_hasher(RandomState::new()),
             budget: DEFAULT_STORAGE_BYTES,
             rejected_layout: None,
@@ -126,9 +156,11 @@ impl Shard {
                 if let Some(old) = row.deadline {
                     self.wheel.cancel(old, key);
                 }
-                // A live update keeps its place. An expired row represents
+                // A live SIEVE update keeps its place. An expired row represents
                 // a new insertion even if the wheel has not reached it yet.
-                if let Some(index) = &mut self.sieve {
+                if let Index::Lru(index) = &mut self.index {
+                    index.get_mut().touch(row.sequence);
+                } else if let Index::Sieve(index) = &mut self.index {
                     if !row.live(now) {
                         index.remove(row.sequence);
                         let id = index.insert(Arc::clone(entry.key()));
@@ -144,10 +176,11 @@ impl Shard {
             }
             EntryRef::Vacant(entry) => {
                 let owned: Arc<[u8]> = Arc::from(key);
-                let sequence = self
-                    .sieve
-                    .as_mut()
-                    .map_or(0, |index| index.insert(owned.clone()));
+                let sequence = match &mut self.index {
+                    Index::None => 0,
+                    Index::Sieve(index) => index.insert(owned.clone()),
+                    Index::Lru(index) => index.get_mut().insert(owned.clone()),
+                };
                 entry.insert_with_key(
                     owned,
                     Entry {
@@ -173,8 +206,10 @@ impl Shard {
         if !entry.live(Instant::now()) {
             return None;
         }
-        if self.sieve.is_some() {
-            entry.visited.store(true, Relaxed);
+        match &self.index {
+            Index::None => {}
+            Index::Sieve(_) => entry.visited.store(true, Relaxed),
+            Index::Lru(index) => index.borrow_mut().touch(entry.sequence),
         }
         Some(&entry.value)
     }
@@ -187,9 +222,7 @@ impl Shard {
         let Some(old) = self.entries.remove(key) else {
             return false;
         };
-        if let Some(index) = &mut self.sieve {
-            index.remove(old.sequence);
-        }
+        self.index.remove(old.sequence, &mut self.entries);
         self.payload.remove(key, &old);
         let live = old.live(Instant::now());
         if let Some(at) = old.deadline {
@@ -253,9 +286,7 @@ impl Shard {
                 .is_some_and(|entry| entry.deadline == Some(at))
             {
                 let old = self.entries.remove(key).expect("matched deadline");
-                if let Some(index) = &mut self.sieve {
-                    index.remove(old.sequence);
-                }
+                self.index.remove(old.sequence, &mut self.entries);
                 self.payload.remove(key, &old);
             }
         })

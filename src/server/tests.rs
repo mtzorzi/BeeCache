@@ -204,8 +204,17 @@ fn budget_oom_keeps_local_and_routed_pipelines_alive() {
 
 #[test]
 fn sieve_pipeline_preserves_hot_key_and_recovers_from_oom() {
-    use beecache::storage::{DEFAULT_STORAGE_BYTES, DEFAULT_TICK, EvictionPolicy, Shard};
-    let policy = EvictionPolicy::Sieve(Default::default());
+    check_pipeline(beecache::storage::EvictionPolicy::Sieve(Default::default()));
+}
+
+#[test]
+fn lru_pipeline_preserves_hot_key_and_recovers_from_oom() {
+    check_pipeline(beecache::storage::EvictionPolicy::Lru);
+}
+
+fn check_pipeline(policy: beecache::storage::EvictionPolicy) {
+    use beecache::storage::{DEFAULT_STORAGE_BYTES, DEFAULT_TICK, Shard};
+
     let mut probe = Shard::with_policy(DEFAULT_STORAGE_BYTES, policy).unwrap();
     for key in [b"a", b"b"] {
         probe.set(key, b"v").unwrap();

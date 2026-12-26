@@ -554,8 +554,16 @@ fn budget_isolated_concurrent_owners_and_remainder() {
 
 #[test]
 fn sieve_eviction_stays_on_owning_worker() {
+    check_owner(EvictionPolicy::Sieve(Default::default()));
+}
+
+#[test]
+fn lru_eviction_stays_on_owning_worker() {
+    check_owner(EvictionPolicy::Lru);
+}
+
+fn check_owner(policy: EvictionPolicy) {
     run(async {
-        let policy = EvictionPolicy::Sieve(Default::default());
         let mut probe = Shard::with_policy(DEFAULT_STORAGE_BYTES, policy).unwrap();
         probe.set(&[0; 4], b"x").unwrap();
         let per = probe.memory_usage().accounted_bytes;
