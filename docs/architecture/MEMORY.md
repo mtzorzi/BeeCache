@@ -57,10 +57,45 @@ stacks, network buffers and queues are outside the model. Resident pages can
 be shared, uncommitted or retained by the allocator. The total is neither RSS
 nor an upper bound on process memory. See [the plan](../plans/010-memory-accounting.md).
 
+## Startup resources
+
+[Task 015](../plans/015-resource-aware-startup.md) sizes the server once.
+On Linux, match /proc/self/cgroup with mountinfo and walk visible ancestors.
+Use the smallest CPU allowance from available parallelism, task affinity,
+cpuset and quota divided by period (round down, minimum one). Use the
+minimum of MemAvailable, physical memory and each finite memory ceiling
+minus its current usage, saturating at zero. A finite ceiling with missing
+usage leaves no assumed headroom. Hidden ancestors cannot be measured.
+Recognized containers without a corresponding limit or hint use at most
+two CPUs and 256 MiB. Missing host memory data also defaults to 256 MiB.
+
+The target is 75% by default. Reserve 8 MiB for the runtime and 3 MiB
+per worker including queue metadata. Cap workers at 64, normally one per
+12 MiB of target or fewer. Keep 32 descriptors plus six per worker after
+subtracting open files from the soft limit. Reserve 4 MiB per active
+session for request, response, retained values and overhead. Auto sessions
+use up to a quarter of the remaining pool, at least one if feasible, capped
+by descriptors, storage needs and 1024. Remaining bytes fund storage.
+These are initial estimates. Temporary tables, allocators, stacks and kernel
+buffers can change peak memory. Benchmark before production sizing.
+
+Auto queues use twice the rounded-up sessions per worker, capped at 256.
+Read buffers grow from 1 KiB to 2, 4 or 8 KiB at target thresholds of
+128 and 512 MiB. TCP_NODELAY is enabled. The requested backlog follows
+the session ceiling up to 1024 and the OS applies its own cap.
+A permit is acquired before accept. Slow writers suspend their own handler.
+
+A blocking-pool task samples available headroom once per second. Below
+one sixteenth of startup headroom (threshold capped at 32 MiB), the binary
+returns OOM for SET, MSET and positive EXPIRE before storage dispatch.
+Reads, DEL, PERSIST and immediate expiration remain available. Admission
+resumes at twice the threshold. Workers, routing and shard budgets stay
+fixed. The monitor does not cancel admitted commands or force eviction.
+
 ## Fixed budgets and admission
 
-[Task 011](../plans/011-memory-budgets.md) sets a temporary 64 MiB total
-for a small local instance. This avoids guessing host capacity. Override
+[Task 011](../plans/011-memory-budgets.md) retains the 64 MiB default
+for Rust constructors. Override the server storage allocation with
 `BEECACHE_STORAGE_BYTES` using the [size syntax](../../README.md#storage-budget).
 The [binary](../../src/main.rs) converts the total to bytes once at startup,
 before dividing the budget. A bare integer remains a byte count. For example,

@@ -47,11 +47,46 @@ The 1 MiB frame and 16 argument limits include the command. This allows
 counting duplicates. Larger replies return a command error. Oversized or
 malformed frames close the connection. See the [batch plan](docs/plans/014-multi-key.md).
 
+### Resource-aware startup
+
+The binary selects workers, storage, connections, queues and buffer sizes
+at startup. It targets 75% of available effective memory for the process.
+This replaces the binary's fixed 64 MiB storage default. Check the effective
+settings on stderr. Budget estimates cannot guarantee RSS or prevent OOM.
+See the [resource model](docs/architecture/MEMORY.md#startup-resources).
+
+For a small instance with arbitrary multi-key combinations, run
+
+```sh
+cargo run --locked --release -- --workers=1 --storage-bytes=32M --max-connections=4
+```
+
+For the following resource options, CLI takes precedence over environment,
+then TOML, then defaults. Pass `--config=path.toml` or set `BEECACHE_CONFIG`.
+Use flat TOML keys, for example `storage_bytes = "32M"`. Use hyphens for
+CLI (`--queue-capacity=16`) and uppercase with a BEECACHE_ prefix for
+environment variables (`BEECACHE_QUEUE_CAPACITY=16`). Files are limited
+to 64 KiB. Unknown file keys, duplicate flags and unsafe limits fail startup.
+
+| TOML key | Value |
+| --- | --- |
+| workers | auto or positive count up to the effective CPU and resource ceiling |
+| storage_bytes | Storage size as below. Omit for automatic sizing. |
+| max_connections | auto or positive active session count, at most 1024 |
+| queue_capacity | auto or 1–256 slots per worker |
+| memory_target_percent | 70–80, default 75 |
+| cpu_request_millis | Optional positive millicore hint, e.g. 500 |
+| memory_request_bytes | Optional positive integer byte hint |
+
+Request hints guide sizing when the corresponding native cgroup limit is
+absent. Do not pass Kubernetes quantity strings. No cluster API is needed.
+Port, tick and eviction settings remain environment variables.
+
 ### Storage budget
 
 Set `BEECACHE_STORAGE_BYTES` to the total storage budget across workers.
 Without a suffix the number counts bytes. For example, `32M`, `32Mb`,
-`32MiB` and `33554432` all give each of the two workers 16 MiB.
+`32MiB` and `33554432` all give 16 MiB per worker when using two workers.
 
 ```sh
 BEECACHE_STORAGE_BYTES=1G cargo run --locked --release
@@ -67,7 +102,7 @@ BEECACHE_STORAGE_BYTES=1G cargo run --locked --release
 
 All suffixes use powers of 1024. Lowercase b also means bytes here.
 Use whole numbers without spaces. For example, use `1536M` for 1.5 GiB.
-Omitting the variable keeps the temporary 64 MiB default. Malformed,
+Omitting the storage setting enables automatic sizing. Malformed,
 overflowing or insufficient budgets fail startup. The budget includes
 empty shard overhead.
 

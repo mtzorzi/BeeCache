@@ -176,7 +176,16 @@ impl Engine {
                 0,
                 Command::Launch(Box::new(move |_| {
                     spawn_local(async move {
-                        let listener = match TcpListener::bind(address).await {
+                        let bind = || {
+                            let socket = if address.is_ipv4() {
+                                tokio::net::TcpSocket::new_v4()?
+                            } else {
+                                tokio::net::TcpSocket::new_v6()?
+                            };
+                            socket.bind(address)?;
+                            socket.listen(limit.clamp(1, 1024) as u32)
+                        };
+                        let listener = match bind() {
                             Ok(l) => l,
                             Err(e) => {
                                 let _ = ready.send(Err(e));
@@ -245,6 +254,9 @@ where
                     spawn_local(async move {
                         let _permit = permit;
                         if let Ok(socket) = TcpStream::from_std(stream) {
+                            if socket.set_nodelay(true).is_err() {
+                                return;
+                            }
                             handler(
                                 socket,
                                 Session {

@@ -37,8 +37,11 @@ flowchart TD
 
 ## Follow a GET
 
-1. The process starts two workers with queue capacity 256. Worker zero binds
-   loopback, normally port 6379. A permit limits active sessions to 128 per
+1. The [startup planner](../../src/resources.rs) combines
+   [Linux discovery](../../src/resources/linux.rs) with
+   [resource options](../../src/resources/config.rs). Test with
+   `cargo test --locked resource_`. Worker zero binds
+   loopback, normally port 6379. A semaphore limits active sessions per
    listener. The accepting worker hands a nonblocking socket to the chosen
    worker for registration with its I/O driver. Connection assignment is
    independent of the randomized key hash.
