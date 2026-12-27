@@ -13,9 +13,23 @@ use tokio::{
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_ARGS: usize = 16;
 
-pub async fn handle(mut socket: TcpStream, mut session: Session) {
+#[cfg(test)]
+pub async fn handle(socket: TcpStream, session: Session) {
+    handle_sized(socket, session, 8192).await
+}
+
+pub async fn handle_sized(socket: TcpStream, session: Session, max_read: usize) {
+    serve(socket, session, max_read, crate::resources::under_pressure).await
+}
+
+async fn serve(
+    mut socket: TcpStream,
+    mut session: Session,
+    max_read: usize,
+    mut pressure: impl FnMut() -> bool,
+) {
     let mut decoder = Decoder::new(MAX_FRAME, MAX_ARGS);
-    let mut buf = [0; 8192];
+    let mut buf = vec![0; 1024];
     let mut out = BytesMut::new();
     loop {
         let n = match socket.read(&mut buf).await {
@@ -28,6 +42,7 @@ pub async fn handle(mut socket: TcpStream, mut session: Session) {
             Ok(n) => n,
             Err(_) => return,
         };
+        let grow = n == buf.len() && n < max_read;
         let mut input = &buf[..n];
         while !input.is_empty() {
             let args = match decoder.decode(&mut input) {
@@ -39,7 +54,7 @@ pub async fn handle(mut socket: TcpStream, mut session: Session) {
                 }
             };
             out.clear();
-            if let Err(err) = execute(&mut session, &args, &mut out).await {
+            if let Err(err) = execute(&mut session, &args, &mut out, pressure()).await {
                 let message: &[u8] = match err {
                     Error::InvalidExpiration => b"-ERR invalid expire time\r\n",
                     Error::OutOfMemory => {
@@ -62,6 +77,9 @@ pub async fn handle(mut socket: TcpStream, mut session: Session) {
             if out.capacity() > buf.len() {
                 out = BytesMut::new();
             }
+        }
+        if grow {
+            buf.resize(n * 2, 0);
         }
     }
 }
@@ -117,7 +135,12 @@ fn batch_command(name: &[u8]) -> Option<Batch> {
     .map(|(_, op)| op)
 }
 
-async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> Result<(), Error> {
+async fn execute(
+    session: &mut Session,
+    args: &[Bytes],
+    out: &mut BytesMut,
+    pressure: bool,
+) -> Result<(), Error> {
     let Some((name, params)) = args.split_first() else {
         return Ok(());
     };
@@ -134,6 +157,7 @@ async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> R
         if let [key, data, options @ ..] = params {
             match set_options(options) {
                 Err(message) => Reply::Error(message),
+                Ok(_) if pressure => return Err(Error::OutOfMemory),
                 Ok((condition, ttl)) => {
                     if session
                         .set_with_options(key.clone(), data.clone(), condition, ttl)
@@ -151,6 +175,9 @@ async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> R
     } else if name.eq_ignore_ascii_case(b"EXPIRE") {
         if let [key, raw] = params {
             match duration(raw, true) {
+                Some(ttl) if !ttl.is_zero() && pressure => {
+                    return Err(Error::OutOfMemory);
+                }
                 Some(ttl) => {
                     Reply::Integer(i64::from(session.change_ttl(key.clone(), Some(ttl)).await?))
                 }
@@ -187,6 +214,9 @@ async fn execute(session: &mut Session, args: &[Bytes], out: &mut BytesMut) -> R
     } else if name.eq_ignore_ascii_case(b"EXISTS") && params.len() == 1 {
         Reply::Integer(i64::from(session.exists(params[0].clone()).await?))
     } else if let Some(op) = batch_command(name) {
+        if op == Batch::Set && !params.is_empty() && params.len().is_multiple_of(2) && pressure {
+            return Err(Error::OutOfMemory);
+        }
         match session.batch(op, params).await? {
             BatchReply::InvalidArguments => arity,
             BatchReply::CrossSlot => Reply::Error("CROSSSLOT keys belong to different shards"),

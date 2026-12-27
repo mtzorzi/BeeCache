@@ -41,8 +41,8 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 - [x] Task 013 — [Exact LRU Eviction per shard](docs/plans/013-exact-lru.md).
 - [x] Pipelining baseline — Process RESP2 requests sequentially and preserve effects and reply order on each connection ([server tests](src/server/tests.rs)).
 - [x] Task 014 — [Pipelining and multi-key operations](docs/plans/014-multi-key.md). Ordered single-owner batches with explicit rejection of mixed shards ([ADR-008](docs/adr/008-networking.md)).
-- [x] Enforce fixed connection and worker queue limits at [startup](src/main.rs) and bound incoming [RESP2 frames](src/server.rs).
-- [ ] Implement resource-aware startup and connection admission. Size workers, memory, connections, buffers and queues from effective resource limits ([ADR-005](docs/adr/005-autotuning.md)).
+- [x] Enforce bounded connection and worker queue limits at [startup](src/main.rs) and bound incoming [RESP2 frames](src/server.rs).
+- [x] Task 015 — [Resource-aware startup and connection admission](docs/plans/015-resource-aware-startup.md). Size workers, memory, connections, buffers and queues from effective resource limits ([ADR-005](docs/adr/005-autotuning.md)).
 
 ## M3 — Operational V0.1
 

@@ -317,3 +317,49 @@ fn multi_oom_does_not_apply_prefix_or_close_pipeline() {
         &[b"MGET",b"a",b"b"], &[b"PING"],
     ],b"",b"+OK\r\n-OOM command not allowed when used memory > 'maxmemory'.\r\n*2\r\n$3\r\nold\r\n$-1\r\n+PONG\r\n",1);
 }
+
+#[test]
+fn resource_pressure_recovery_on_one_connection() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let engine = Engine::start(1, 1).unwrap();
+                let listener = engine
+                    .listen(([127, 0, 0, 1], 0).into(), 1, |s, session| {
+                        let mut command = 0;
+                        serve(s, session, 2048, move || {
+                            command += 1;
+                            (2..=7).contains(&command)
+                        })
+                    })
+                    .await
+                    .unwrap();
+                let mut stream = TcpStream::connect(listener.address).await.unwrap();
+                let requests = concat!(
+                    "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n",
+                    "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nx\r\n",
+                    "*3\r\n$4\r\nMSET\r\n$1\r\nk\r\n$1\r\nx\r\n",
+                    "*3\r\n$6\r\nEXPIRE\r\n$1\r\nk\r\n$1\r\n5\r\n",
+                    "*2\r\n$3\r\nGET\r\n$1\r\nk\r\n",
+                    "*3\r\n$6\r\nEXPIRE\r\n$1\r\nk\r\n$1\r\n0\r\n",
+                    "*2\r\n$3\r\nGET\r\n$1\r\nk\r\n",
+                    "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nz\r\n"
+                );
+                stream.write_all(requests.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+                let mut replies = String::new();
+                stream.read_to_string(&mut replies).await.unwrap();
+                let oom = "-OOM command not allowed when used memory > 'maxmemory'.\r\n";
+                assert_eq!(
+                    replies,
+                    format!("+OK\r\n{}$1\r\nv\r\n:1\r\n$-1\r\n+OK\r\n", oom.repeat(3))
+                );
+                engine.shutdown().await.unwrap();
+            })
+            .await
+            .unwrap();
+        });
+}

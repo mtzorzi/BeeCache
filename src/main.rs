@@ -1,3 +1,4 @@
+mod resources;
 mod server;
 
 use beecache::{
@@ -15,40 +16,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
+        .enable_time()
         .build()?;
     let tick = match std::env::var("BEECACHE_TICK_MS") {
         Ok(value) => std::time::Duration::from_millis(value.parse()?),
         Err(std::env::VarError::NotPresent) => beecache::storage::DEFAULT_TICK,
         Err(err) => return Err(err.into()),
     };
-    let total = match std::env::var("BEECACHE_STORAGE_BYTES") {
-        Ok(value) => storage_bytes(&value)?,
-        Err(std::env::VarError::NotPresent) => beecache::storage::DEFAULT_STORAGE_BYTES,
-        Err(_) => return Err("BEECACHE_STORAGE_BYTES must be valid text".into()),
-    };
+    let plan = resources::Plan::load()?;
     let policy = eviction_policy(
         std::env::var("BEECACHE_EVICTION"),
         std::env::var("BEECACHE_SIEVE_RESERVE_PERCENT"),
     )?;
-    let engine = Engine::start_with_policy(2, 256, tick, total, policy)?;
+    let engine = Engine::start_with_policy(plan.workers, plan.queue, tick, plan.storage, policy)?;
     runtime.block_on(async {
-        let result = run(&engine, port).await;
+        let result = run(&engine, port, &plan).await;
         engine.shutdown().await?;
         result?;
         Ok(())
     })
 }
 
-async fn run(engine: &Engine, port: u16) -> io::Result<()> {
+async fn run(engine: &Engine, port: u16, plan: &resources::Plan) -> io::Result<()> {
+    let buffer = plan.buffer;
     let listener = engine
-        .listen(([127, 0, 0, 1], port).into(), 128, server::handle)
+        .listen(
+            ([127, 0, 0, 1], port).into(),
+            plan.connections,
+            move |s, session| server::handle_sized(s, session, buffer),
+        )
         .await?;
     println!("{BANNER} listening on {}", listener.address);
     let mut stopped = pin!(listener.wait());
     let mut interrupt = pin!(tokio::signal::ctrl_c());
-    poll_fn(|cx| match stopped.as_mut().poll(cx) {
-        Poll::Ready(result) => Poll::Ready(result),
-        Poll::Pending => interrupt.as_mut().poll(cx),
+    let mut monitor = pin!(plan.monitor());
+    poll_fn(|cx| {
+        let _ = monitor.as_mut().poll(cx);
+        match stopped.as_mut().poll(cx) {
+            Poll::Ready(result) => Poll::Ready(result),
+            Poll::Pending => interrupt.as_mut().poll(cx),
+        }
     })
     .await
 }
