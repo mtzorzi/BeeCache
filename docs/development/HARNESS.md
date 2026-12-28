@@ -231,3 +231,30 @@ Keep the workflow available to documentation-only PRs as well.
 Migration to CI-minimal and release controls are separate future tasks.
 See [ADR-014](../adr/014-release-engineering.md) for the release
 gates and OCI distribution policy.
+
+## RESP2 parser gate
+
+The stable suite checks whole, fragmented and bytewise decoding. The release
+loopback test covers binary pipelines, independent clients, exact frame and
+argument limits, protocol errors and EOF. Run the additional parser gate on
+the Linux host before human review and again on the final commit before push.
+The BeeCache quality job runs it after the stable checks.
+
+Install a C++ compiler, rustup and the existing cargo-deny prerequisite, then run
+
+```sh
+rustup toolchain install nightly-2026-11-25 --profile minimal --no-self-update
+cargo install cargo-fuzz --version 0.13.2 --locked
+python3 -B scripts/check_fuzz.py
+```
+
+The script checks formatting, fetches locked dependencies and checks their
+policy online. The offline ASan campaign starts from eight synthetic seeds
+with seed 18, 20,000 runs, 4096 bytes per input, five seconds per case and
+a 512 MiB RSS limit. Each command has a five-minute timeout. A failed tool,
+missing completion marker or changed lockfile fails the gate. The temporary
+corpus and failure artifacts are discarded on normal exit. To investigate,
+repeat locally with the same options and a private scratch directory, then
+add a minimal synthetic regression to the stable tests. Never upload inputs,
+raw diagnostics or production traffic. Keep the bytes version aligned with
+the root lockfile when updating dependencies.
