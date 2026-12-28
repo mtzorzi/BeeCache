@@ -45,9 +45,22 @@ AUTH on an unconfigured server returns an error. No ACLs or mutual TLS.
 Set both TLS paths for TLS 1.2 or 1.3 on the same RESP2 port. No plaintext
 fallback. The startup checks require a usable identity and matching key.
 Clients must validate the trust chain, validity period and server name.
-Plain AUTH exposes credentials on the wire. Require TLS or a trusted
-encrypted transport for network use. An example using mounted files and
-a certificate valid for localhost follows.
+
+**Private production networks.** Under the [transport policy](docs/adr/010-security.md#resp2-client-traffic),
+the administrator can choose plaintext RESP2, including password authentication
+without TLS or another encryption layer. The administrator accepts the risk and
+is responsible for restricting access. Anyone who can inspect the traffic can
+read and reuse the password and see keys and values. Prefer encryption even
+on private networks. Use TLS or a trusted encrypted transport on public or
+untrusted networks.
+
+For AUTH alone, set only the password source and leave both TLS paths unset.
+For TLS alone, set both TLS paths and omit both password sources. The current
+RESP2 listener remains loopback-only. The [Helm contract](docs/adr/015-kubernetes.md)
+describes a future deployment.
+
+For both AUTH and native TLS, use mounted files and a certificate valid for
+localhost.
 
 ```sh
 BEECACHE_PASSWORD_FILE=/run/secrets/beecache/password \

@@ -61,9 +61,20 @@ Keep loopback defaults. Require explicit listener configuration for Pod
 network access, including probes and scraping. Validate these prerequisites
 before enabling network consumers. Provide no external exposure by default.
 Offer configurable NetworkPolicy with separate client and management rules.
-Reference AUTH through existingSecret and mount TLS material from existing
-Secrets. Provide no default password or credentials in values.yaml. Require
-TLS or an explicitly trusted encrypted transport for network credentials.
+
+Configure RESP2 AUTH and native TLS independently. Reference an existing
+Secret when AUTH is enabled. Provide no default password or credentials in
+values.yaml. Only require and mount a certificate and private key for native
+TLS when enabled. Reject incomplete TLS configuration without downgrading.
+
+Under [ADR-010](010-security.md), administrators may choose plaintext RESP2
+on private production networks, including AUTH without a service mesh or
+other encryption. The chart must allow this combination without requiring
+certificates or proof of encrypted transport. Document the administrator's
+responsibility for network isolation and the risk of exposing passwords,
+keys and values. Recommend encryption. ClusterIP and NetworkPolicy do not
+encrypt traffic. Require encrypted transport on public or untrusted paths.
+This choice does not relax the separate rules for future peer traffic.
 
 Use [ADR-009](009-observability.md) endpoints and structured JSON logs on
 stdout. Expose Prometheus metrics at /metrics. Make ServiceMonitor opt-in,
@@ -98,7 +109,9 @@ CI minimal and human authorization mandatory.
 1. Run helm lint, validate values.schema.json and test rendering defaults,
    overrides and invalid inputs including two replicas. Run Kubeconform,
    KubeLinter and manifest security tests for privileges, Secret references,
-   listener exposure and optional resources.
+   listener exposure and optional resources. Render all four combinations
+   of AUTH and TLS. Check that AUTH alone needs no TLS Secret, TLS alone
+   needs no password Secret and incomplete enabled TLS fails validation.
 2. In kind test installation, upgrade and rollback. Check startup, probe
    behavior under saturation, graceful shutdown and cold restart recovery.
 3. Compare observed sizing against varied requests and limits, including
