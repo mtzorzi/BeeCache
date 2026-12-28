@@ -48,7 +48,7 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 
 - [x] Task 016 — [Observability](docs/plans/016-observability.md). Prometheus metrics, structured JSON logs, health and readiness endpoints.
 - [x] Task 017 — [Password authentication and optional native TLS](docs/plans/017-auth-tls.md).
-- [ ] Parser fuzzing, integration tests and CI gates.
+- [x] Task 018 — [Parser fuzzing, integration tests and CI gates](docs/plans/018-parser-fuzz-ci.md).
 - [ ] Test container execution, Linux cgroups and Kubernetes resource detection.
 - [ ] Implement standalone Kubernetes deployment and the official Helm chart per [ADR-015](docs/adr/015-kubernetes.md).
 - [ ] Validate Kubernetes operations and integration with [resource auto-tuning](docs/adr/005-autotuning.md).

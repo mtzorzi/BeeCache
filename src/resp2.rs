@@ -211,4 +211,5 @@ impl Reply<'_> {
 }
 
 #[cfg(test)]
+#[path = "resp2/tests.rs"]
 mod tests;

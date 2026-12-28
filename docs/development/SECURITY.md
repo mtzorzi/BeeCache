@@ -118,6 +118,10 @@ gate below mandatory even when the local review reports no findings.
   registries and Git sources. Only crates.io is authorized. The MIT and
   GPL-3.0-only defaults remain. The [Task 017 license review](../plans/017-auth-tls.md)
   documents six version-specific grants for the rustls dependency graph.
+  The separate [Task 018 fuzz workspace](../plans/018-parser-fuzz-ci.md) uses
+  NCSA for libfuzzer-sys 0.4.13 only. The parser gate checks this second
+  locked graph separately. Grants absent from either graph can produce
+  unmatched exception warnings.
   Review every new license and notice before changing a pin.
   Unmaintained crates and duplicate versions require investigation. The current
   windows-link duplication is visible with `cargo tree --duplicates --target all`.

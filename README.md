@@ -298,6 +298,7 @@ Use the [development container](docs/development/LOCAL_ENVIRONMENT.md) with Podm
 
 - `./scripts/context.sh` summarizes local changes and open milestones.
 - `./scripts/check-local.sh` is required before review and publication. See [security setup](docs/development/SECURITY.md).
+- Run `python3 -B scripts/check_fuzz.py` separately before review and publication. See [parser gate setup](docs/development/HARNESS.md#resp2-parser-gate).
 - `./scripts/security.sh` runs just the local secret and dependency checks.
 - `python3 scripts/harness.py bench` checks the local measurement workflow.
 

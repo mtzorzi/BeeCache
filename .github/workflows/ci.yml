@@ -46,3 +46,11 @@ jobs:
 
       - name: Run the local quality gates and release smoke test
         run: ./scripts/check.sh
+
+      - name: Verify RESP2 framing with bounded cargo-fuzz
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          rustup toolchain install nightly-2026-11-25 --profile minimal --no-self-update
+          cargo install cargo-fuzz --version 0.13.2 --locked
+          python3 -B scripts/check_fuzz.py

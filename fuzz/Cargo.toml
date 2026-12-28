@@ -1,0 +1,22 @@
+[package]
+name = "beecache-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "=1.12.2"
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "resp2"
+path = "fuzz_targets/resp2.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

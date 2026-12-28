@@ -25,6 +25,7 @@ flowchart TD
 | Process and lifecycle | [main](../../src/main.rs), [Engine](../../src/engine.rs) | [release smoke](../../scripts/harness.py) | 003, 005, 010 |
 | Listener, socket transfer and sessions | [tcp](../../src/engine/tcp.rs) | [loopback tests](../../src/engine/tests.rs) | 003, 008 |
 | Framing and encoding | [resp2](../../src/resp2.rs) | [split and EOF tests](../../src/resp2/tests.rs) | 002, 010 |
+| Parser conformance | [stable](../../tests/resp2.rs), [fuzz](../../fuzz/fuzz_targets/resp2.rs), [shared assertions](../../tests/support/framing.rs) | [TCP](../../scripts/check_parser.py), [campaign](../../scripts/check_fuzz.py) | 002, 011 |
 | Sequential dispatch | [server](../../src/server.rs) | [pipeline tests](../../src/server/tests.rs) | 002, 008 |
 | Routing and bounded admission | [Client and Router](../../src/engine.rs) | [shutdown tests](../../src/engine/tests.rs) | 003, 008 |
 | Binary entry ownership | [Shard and tests](../../src/storage.rs) | borrowed reads, owned writes | 004 |

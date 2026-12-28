@@ -5,3 +5,6 @@
 .env
 .env.*
 !.env.example
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/

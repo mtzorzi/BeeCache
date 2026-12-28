@@ -9,9 +9,11 @@ ignore = []
 # Require the MIT option for dual-licensed crates in the current graph.
 allow = ["GPL-3.0-only", "MIT"]
 
-# ADR-000 and ADR-010. Exact grants for the audited rustls graph.
+# ADR-000 and ADR-010. Exact grants for audited TLS and test dependencies.
 # Re-evaluate notices and compatibility at every version change.
 exceptions = [
+    # Test-only LLVM libFuzzer wrapper. See Task 018 for notices.
+    { crate = "libfuzzer-sys@0.4.13", allow = ["NCSA"] },
     { crate = "dunce@1.0.5", allow = ["Apache-2.0"] },
     { crate = "aws-lc-rs@1.20.0", allow = ["ISC"] },
     { crate = "aws-lc-sys@0.48.0", allow = ["ISC", "Apache-2.0", "BSD-3-Clause"] },
