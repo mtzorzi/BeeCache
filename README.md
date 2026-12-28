@@ -22,7 +22,7 @@ The loopback server supports RESP2 PING, SET, GET, DEL, EXISTS, EXPIRE, TTL,
 PTTL, PERSIST, MGET and MSET. Use synthetic data for
 local development. Persistence remains pending.
 
-### Password authentication and native TLS
+### Password authentication and optional native TLS
 
 The RESP2 listener stays on loopback. Without security settings it accepts
 plain connections and has no password. Set exactly one password source to
@@ -54,10 +54,24 @@ read and reuse the password and see keys and values. Prefer encryption even
 on private networks. Use TLS or a trusted encrypted transport on public or
 untrusted networks.
 
-For AUTH alone, set only the password source and leave both TLS paths unset.
-For TLS alone, set both TLS paths and omit both password sources. The current
-RESP2 listener remains loopback-only. The [Helm contract](docs/adr/015-kubernetes.md)
-describes a future deployment.
+Choose AUTH and native TLS independently. Omit unused variables entirely.
+An empty TLS path or a missing half of the pair fails startup.
+
+| RESP2 mode | Password sources | TLS certificate and key |
+| --- | --- | --- |
+| Plain TCP (default) | Neither | Neither |
+| Plain TCP with AUTH | Exactly one | Neither |
+| TLS without AUTH | Neither | Both |
+| TLS with AUTH | Exactly one | Both |
+
+For AUTH over plain TCP on loopback, start from an environment with no
+BeeCache security variables set and provide only the mounted password file.
+
+```sh
+BEECACHE_PASSWORD_FILE=/run/secrets/beecache/password cargo run --release
+```
+
+The [Helm contract](docs/adr/015-kubernetes.md) describes a future deployment.
 
 For both AUTH and native TLS, use mounted files and a certificate valid for
 localhost.

@@ -57,14 +57,16 @@ def main():
         tls = {"BEECACHE_TLS_CERT_FILE": str(cert), "BEECACHE_TLS_KEY_FILE": str(key)}
         for settings in ({"BEECACHE_PASSWORD": ""}, {**supplied, **mounted},
                          {"BEECACHE_TLS_CERT_FILE": str(cert)},
+                         {"BEECACHE_TLS_KEY_FILE": str(key)},
                          {**tls, "BEECACHE_TLS_KEY_FILE": str(other)},
                          {**tls, "BEECACHE_TLS_CERT_FILE": str(path)}):
             rejected(binary, settings, raw)
-        with server(binary, security=supplied) as addr:
-            with socket.create_connection(addr, timeout=3) as first:
-                session(first, raw)
-                with socket.create_connection(addr, timeout=3) as second:
-                    exchange(second, request(b"PING"), b"-NOAUTH Authentication required.\r\n")
+        for password in (supplied, mounted):
+            with server(binary, security=password) as addr:
+                with socket.create_connection(addr, timeout=3) as first:
+                    session(first, raw)
+                    with socket.create_connection(addr, timeout=3) as second:
+                        exchange(second, request(b"PING"), b"-NOAUTH Authentication required.\r\n")
         ctx = ssl.create_default_context(cafile=str(cert))
         with server(binary, security={**mounted, **tls}) as addr:
             with socket.create_connection(addr, timeout=3) as plain:
