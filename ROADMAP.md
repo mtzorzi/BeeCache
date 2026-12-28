@@ -83,7 +83,7 @@ and dynamic tuning.
 Evaluate [adaptive memory compression](docs/adr/016-memory-compression.md),
 [hybrid RAM/SSD and optional crash-recoverable persistence](docs/adr/012-hybrid-storage.md).
 
-### BeeCache Cluste
+### BeeCache Cluster
 
 Explore gossip and automatic discovery, leaderless Active-Active replication,
 conflict resolution and anti-entropy for high availability. Evaluate
