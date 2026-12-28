@@ -1,11 +1,16 @@
 //! Sequential RESP2 dispatch keeps effects and replies in connection order.
 use crate::security::{Access, Security};
 use beecache::{
-    engine::{Batch, BatchReply, Error, SetCondition, tcp::Session},
+    engine::{Batch, BatchReply, Error, SetCondition, stats::Connection, tcp::Session},
     resp2::{Decoder, Reply},
 };
 use bytes::{Bytes, BytesMut};
-use std::time::Duration;
+use std::{
+    future::poll_fn,
+    pin::pin,
+    task::Poll,
+    time::{Duration, Instant},
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
@@ -25,7 +30,7 @@ pub async fn handle_sized(
     max_read: usize,
     security: Security,
 ) {
-    let traffic = beecache::engine::stats::Connection::open();
+    let traffic = Connection::open();
     let access = Access::new(security.password);
     if let Some(acceptor) = security.tls {
         if let Ok(Ok(mut tls)) =
@@ -60,18 +65,94 @@ async fn send(socket: &mut (impl AsyncWrite + Unpin), data: &[u8]) -> std::io::R
     socket.flush().await
 }
 
+const MAX_REPLIES: usize = 32;
+const MAX_BATCH_BYTES: usize = 8192;
+const MAX_BATCH_TIME: Duration = Duration::from_micros(100);
+
+#[derive(Default)]
+struct ReplyBatch {
+    bytes: Vec<u8>,
+    count: usize,
+    started: Option<Instant>,
+}
+
+impl ReplyBatch {
+    fn full(&self, now: Instant) -> bool {
+        self.count >= MAX_REPLIES
+            || self.bytes.len() >= MAX_BATCH_BYTES
+            || self
+                .started
+                .is_some_and(|start| now.duration_since(start) >= MAX_BATCH_TIME)
+    }
+
+    fn fits(&self, reply: &[u8]) -> bool {
+        reply.len() <= MAX_BATCH_BYTES - self.bytes.len()
+    }
+
+    fn append(&mut self, reply: &[u8], start: Instant) {
+        let size = self.bytes.len() + reply.len();
+        debug_assert!(size <= MAX_BATCH_BYTES);
+        if self.bytes.capacity() < size {
+            self.bytes
+                .reserve_exact(size.next_power_of_two() - self.bytes.len());
+        }
+        self.bytes.extend_from_slice(reply);
+        self.count += 1;
+        self.started.get_or_insert(start);
+    }
+
+    // Do not hold earlier replies behind a saturated queue or a remote
+    // owner. Resume the same future after flushing so a write runs once.
+    async fn complete<T>(
+        &mut self,
+        command: impl Future<Output = T>,
+        socket: &mut (impl AsyncWrite + Unpin),
+        traffic: &Connection,
+    ) -> std::io::Result<(T, Duration)> {
+        let mut command = pin!(command);
+        if self.bytes.is_empty() {
+            return Ok((command.await, Duration::ZERO));
+        }
+        match poll_fn(|cx| Poll::Ready(command.as_mut().poll(cx))).await {
+            Poll::Ready(result) => Ok((result, Duration::ZERO)),
+            Poll::Pending => {
+                let before = Instant::now();
+                self.flush(socket, traffic).await?;
+                let writing = before.elapsed();
+                Ok((command.await, writing))
+            }
+        }
+    }
+
+    async fn flush(
+        &mut self,
+        socket: &mut (impl AsyncWrite + Unpin),
+        traffic: &Connection,
+    ) -> std::io::Result<()> {
+        if !self.bytes.is_empty() {
+            send(socket, &self.bytes).await?;
+            traffic.bytes(0, self.bytes.len());
+            self.bytes.clear();
+            self.count = 0;
+            self.started = None;
+        }
+        Ok(())
+    }
+}
+
 async fn serve(
     mut socket: impl AsyncRead + AsyncWrite + Unpin,
     mut session: Session,
     max_read: usize,
     mut pressure: impl FnMut() -> bool,
     mut access: Access,
-    traffic: beecache::engine::stats::Connection,
+    traffic: Connection,
 ) {
     let mut deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut decoder = Decoder::new(MAX_FRAME, MAX_ARGS);
     let mut buf = vec![0; 1024];
     let mut out = BytesMut::new();
+    let mut replies = ReplyBatch::default();
     loop {
         let read = socket.read(&mut buf);
         let result = if access.locked {
@@ -108,6 +189,9 @@ async fn serve(
                 Ok(None) => break,
                 Err(_) => {
                     traffic.record(None, true, Duration::ZERO);
+                    if replies.flush(&mut socket, &traffic).await.is_err() {
+                        return;
+                    }
                     let message = b"-ERR protocol error\r\n";
                     if send(&mut socket, message).await.is_ok() {
                         traffic.bytes(0, message.len());
@@ -116,59 +200,85 @@ async fn serve(
                 }
             };
             out.clear();
-            let start = std::time::Instant::now();
+            let start = Instant::now();
             let was_locked = access.locked;
-            let result = if let Some(reply) = access.check(&args) {
+            let auth = access.check(&args);
+            let (result, writing) = if let Some(ref reply) = auth {
                 reply.encode(&mut out).expect("static AUTH reply");
-                if !was_locked && access.locked {
-                    deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                }
-                Ok(())
+                (Ok(()), Duration::ZERO)
             } else {
-                execute(&mut session, &args, &mut out, pressure()).await
+                let command = execute(&mut session, &args, &mut out, pressure());
+                let Ok(completed) = replies.complete(command, &mut socket, &traffic).await else {
+                    return;
+                };
+                completed
             };
+            let finished = Instant::now();
             traffic.record(
                 args.first().map(|s| s.as_ref()),
                 result.is_err() || out.first() == Some(&b'-'),
-                start.elapsed(),
+                finished.duration_since(start).saturating_sub(writing),
             );
+            let mut terminal = false;
             if let Err(err) = result {
-                let message: &[u8] = match err {
+                out.extend_from_slice(match err {
                     Error::InvalidExpiration => b"-ERR invalid expire time\r\n",
                     Error::OutOfMemory => {
                         b"-OOM command not allowed when used memory > 'maxmemory'.\r\n"
                     }
                     _ => {
-                        let message = b"-ERR engine unavailable\r\n";
-                        if send(&mut socket, message).await.is_ok() {
-                            traffic.bytes(0, message.len());
-                        }
-                        return;
+                        terminal = true;
+                        b"-ERR engine unavailable\r\n"
                     }
-                };
-                if send(&mut socket, message).await.is_err() {
-                    return;
-                }
-                traffic.bytes(0, message.len());
-                continue;
+                });
             }
-            let write = send(&mut socket, &out);
-            let sent = if access.locked {
-                let Ok(result) = tokio::time::timeout_at(deadline, write).await else {
-                    return;
-                };
-                result
-            } else {
-                write.await
-            };
-            if sent.is_err() {
+            // AUTH replies keep their own write deadline. Large replies are
+            // sent alone, without copying or splitting them at the batch cap.
+            let single = auth.is_some() || terminal || out.len() >= MAX_BATCH_BYTES;
+            if (single || !replies.fits(&out))
+                && replies.flush(&mut socket, &traffic).await.is_err()
+            {
                 return;
             }
-            traffic.bytes(0, out.len());
-            // Avoid retaining a large GET response on an idle connection.
+            if single || (input.is_empty() && replies.bytes.is_empty()) {
+                if !was_locked && access.locked {
+                    deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                }
+                let write = send(&mut socket, &out);
+                let sent = if access.locked {
+                    let Ok(result) = tokio::time::timeout_at(deadline, write).await else {
+                        return;
+                    };
+                    result
+                } else {
+                    write.await
+                };
+                if sent.is_err() {
+                    return;
+                }
+                traffic.bytes(0, out.len());
+                if terminal {
+                    return;
+                }
+            } else {
+                replies.append(&out, start);
+                if replies.full(finished) {
+                    if replies.flush(&mut socket, &traffic).await.is_err() {
+                        return;
+                    }
+                    if !input.is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }
+            // Do not retain a large GET or MGET buffer on an idle session.
             if out.capacity() > buf.len() {
                 out = BytesMut::new();
             }
+        }
+        // Includes partial next frames. Never wait for bytes to fill a batch.
+        if replies.flush(&mut socket, &traffic).await.is_err() {
+            return;
         }
         if grow {
             buf.resize(n * 2, 0);

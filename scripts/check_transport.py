@@ -37,9 +37,12 @@ def session(sock, secret):
     wire = (ping + request(b"SET", b"k", b"x") + wrong +
             request(b"AUTH", b"default", secret) + request(b"GET", b"k") +
             wrong + ping + auth + ping)
+    # Re-lock after a valid pipeline prefix and unlock again in the same write.
+    wire += ping * 64 + wrong + ping + auth + ping * 64
     sock.sendall(wire[:7])
     exchange(sock, wire[7:], denied * 2 + failure + b"+OK\r\n$-1\r\n" +
-             failure + denied + b"+OK\r\n+PONG\r\n")
+             failure + denied + b"+OK\r\n+PONG\r\n" + b"+PONG\r\n" * 64 +
+             failure + denied + b"+OK\r\n" + b"+PONG\r\n" * 64)
 
 
 def main():
