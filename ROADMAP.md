@@ -78,6 +78,13 @@ Each direction needs separate review. Extend the protocol only for real
 cache use cases. Require evidence for advanced I/O, memory layout, admission
 and dynamic tuning.
 
+### Predictable GET latency
+
+Evaluate [Latency-Aware Cache, Circuit Breaker & Slow Log](docs/adr/018-latency-aware-cache.md)
+under deferred ADR-018. Test ordered fail-fast GET replies, per-shard
+recovery and bounded slow logging. Measure useful hits, application latency
+and extra backend load before enabling synthetic misses.
+
 ### Storage Evolution
 
 Evaluate [adaptive memory compression](docs/adr/016-memory-compression.md),
