@@ -22,11 +22,11 @@ decision, link the superseding ADR. Deferred records have no approved version.
 | [007](007-eviction.md) | Eviction | Accepted | v1 |
 | [008](008-networking.md) | Networking and communication between shards | Accepted | v1 |
 | [009](009-observability.md) | Observability | Accepted | v1 |
-| [010](010-security.md) | Security | Accepted | v1 |
+| [010](010-security.md) | Security | Accepted | v2 |
 | [011](011-testing.md) | Tests and benchmarks | Accepted | v1 |
 | [012](012-hybrid-storage.md) | Hybrid storage and optional persistence | Deferred | — |
 | [013](013-availability.md) | Active-Active Replication & High Availability | Deferred | — |
 | [014](014-release-engineering.md) | Release Engineering & OCI Distribution | Accepted | v1 |
-| [015](015-kubernetes.md) | Kubernetes Deployment & Helm Distribution | Accepted | v2 |
+| [015](015-kubernetes.md) | Kubernetes Deployment & Helm Distribution | Accepted | v3 |
 | [016](016-memory-compression.md) | Adaptive Memory Compression | Deferred | — |
 | [017](017-gateway.md) | BeeCache Gateway: Intelligent Routing & Multi-Level Caching | Deferred | — |

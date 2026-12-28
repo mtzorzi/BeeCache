@@ -72,8 +72,10 @@ Command labels use a fixed vocabulary with other and invalid fallbacks.
 [Security configuration](../../src/security.rs) loads credentials before
 binding. Only booleans enter the configuration event. Each connection
 owns an Access state. The [handler](../../src/server.rs) accepts either
-plain TCP or a rustls stream and explicitly flushes each reply. It gates
-every decoded frame before pressure handling, routing and storage access.
+plain TCP or a rustls stream and explicitly flushes each reply. The password
+source and TLS identity are independent. A plain connection can require AUTH.
+When TLS is configured, the same listener never accepts plaintext.
+The handler gates each decoded frame before pressure handling, routing and storage access.
 Only AUTH can unlock a protected session. Later frames in the same read
 observe the result immediately. The comparison uses fixed-size length-prefixed
 buffers and subtle. Zeroizing buffers cover configured and comparison
