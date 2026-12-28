@@ -1,5 +1,6 @@
 mod management;
 mod resources;
+mod security;
 mod server;
 
 use beecache::{
@@ -44,6 +45,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
         Err(std::env::VarError::NotPresent) => beecache::storage::DEFAULT_TICK,
         Err(_) => return Err("invalid environment encoding".into()),
     };
+    let security = security::Security::load()?;
     let plan = resources::Plan::load()?;
     let policy = eviction_policy(
         std::env::var("BEECACHE_EVICTION"),
@@ -56,11 +58,11 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     };
     event(
         "configuration",
-        serde_json::json!({"tick_ms":tick.as_millis(),"policy":format!("{policy:?}"),"external_management":!management.ip().is_loopback()}),
+        serde_json::json!({"auth":security.password.is_some(),"tls":security.tls.is_some(),"tick_ms":tick.as_millis(),"policy":format!("{policy:?}"),"external_management":!management.ip().is_loopback()}),
     );
     let engine = Engine::start_with_policy(plan.workers, plan.queue, tick, plan.storage, policy)?;
     runtime.block_on(async {
-        let result = run(&engine, port, &plan, management).await;
+        let result = run(&engine, port, &plan, management, security).await;
         engine.shutdown().await?;
         event("stopped", serde_json::json!({}));
         result?;
@@ -73,6 +75,7 @@ async fn run(
     port: u16,
     plan: &resources::Plan,
     address: std::net::SocketAddr,
+    security: security::Security,
 ) -> io::Result<()> {
     let http = tokio::net::TcpListener::bind(address).await?;
     let management = http.local_addr()?;
@@ -83,7 +86,7 @@ async fn run(
         .listen(
             ([127, 0, 0, 1], port).into(),
             plan.connections,
-            move |s, session| server::handle_sized(s, session, buffer),
+            move |s, session| server::handle_sized(s, session, buffer, security.clone()),
         )
         .await?;
     let (reports, reader) = tokio::sync::watch::channel(management::Report::default());

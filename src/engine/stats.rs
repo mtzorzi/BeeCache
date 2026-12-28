@@ -6,9 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const COMMANDS: [&str; 13] = [
+pub const COMMANDS: [&str; 14] = [
     "ping", "set", "get", "del", "exists", "expire", "persist", "ttl", "pttl", "mget", "mset",
-    "other", "invalid",
+    "auth", "other", "invalid",
 ];
 pub const BUCKET_US: [u64; 6] = [10, 100, 1000, 10000, 100000, 1000000];
 
@@ -121,7 +121,7 @@ mod tests {
             conn.bytes(23, 5);
             LOCAL.with_borrow(|t| {
                 assert_eq!((t.active, t.accepted, t.received, t.sent), (1, 1, 23, 5));
-                assert_eq!((t.calls[2], t.calls[11], t.calls[12]), (1, 1, 1));
+                assert_eq!((t.calls[2], t.calls[12], t.calls[13]), (1, 1, 1));
                 assert_eq!(t.errors, 2);
                 assert_eq!(t.buckets, [2, 0, 0, 0, 0, 0]);
             });

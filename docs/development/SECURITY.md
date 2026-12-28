@@ -116,7 +116,9 @@ gate below mandatory even when the local review reports no findings.
   with all features. It rejects known vulnerabilities, yanked releases,
   wildcards, legacy Tokio and chashmap, unapproved license choices, unknown
   registries and Git sources. Only crates.io is authorized. The MIT and
-  GPL-3.0-only allowlist is conservative. Review every new license and notice.
+  GPL-3.0-only defaults remain. The [Task 017 license review](../plans/017-auth-tls.md)
+  documents six version-specific grants for the rustls dependency graph.
+  Review every new license and notice before changing a pin.
   Unmaintained crates and duplicate versions require investigation. The current
   windows-link duplication is visible with `cargo tree --duplicates --target all`.
   The dependency check covers the working manifest and lockfile. Validate
