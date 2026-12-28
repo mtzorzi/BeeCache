@@ -79,15 +79,24 @@ impl Config {
         for key in KEYS {
             if let Some(value) = match cli.remove(key) {
                 Some(v) => {
-                    eprintln!("resource {key} source=cli");
+                    crate::event(
+                        "resource_source",
+                        serde_json::json!({"key":key,"source":"cli"}),
+                    );
                     Some(v)
                 }
                 None => {
                     let env = variable(key)?;
                     if env.is_some() {
-                        eprintln!("resource {key} source=environment")
+                        crate::event(
+                            "resource_source",
+                            serde_json::json!({"key":key,"source":"environment"}),
+                        )
                     } else if settings.contains_key(key) {
-                        eprintln!("resource {key} source=toml")
+                        crate::event(
+                            "resource_source",
+                            serde_json::json!({"key":key,"source":"toml"}),
+                        )
                     }
                     env
                 }

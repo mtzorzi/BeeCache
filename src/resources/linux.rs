@@ -47,9 +47,13 @@ fn group(limits: &mut Limits, path: &Path, v2: bool) {
     } else {
         ("memory.limit_in_bytes", "memory.usage_in_bytes")
     };
+    let usage = number(path.join(current));
+    if limits.current.is_none() {
+        limits.current = usage;
+    }
     if let Some(cap) = number(path.join(max)).filter(|n| *n < (1u64 << 60)) {
         limits.memory = limits.memory.min(cap);
-        let used = number(path.join(current)).unwrap_or(cap);
+        let used = usage.unwrap_or(cap);
         limits.free = limits.free.min(cap.saturating_sub(used));
         limits.memory_bound = true;
     }
@@ -125,6 +129,10 @@ fn hierarchy(limits: &mut Limits, mounts: &str, membership: &str) {
     }
 }
 
+pub(super) fn rss() -> Option<u64> {
+    kib(&read("/proc/self/status")?, "VmRSS:")
+}
+
 pub(super) fn detect() -> Limits {
     let info = read("/proc/meminfo").unwrap_or_default();
     let memory = kib(&info, "MemTotal:").unwrap_or(256 * MIB);
@@ -150,6 +158,7 @@ pub(super) fn detect() -> Limits {
             || Path::new("/run/.containerenv").exists()
             || std::env::var_os("KUBERNETES_SERVICE_HOST").is_some()
             || std::env::var_os("container").is_some(),
+        current: None,
         memory_bound: false,
         cpu_bound: false,
     };
@@ -192,6 +201,7 @@ mod tests {
             fds: 512,
             container: true,
             cpu_bound: false,
+            current: None,
             memory_bound: false,
         };
         for (v2, kind, member, limit, usage) in [

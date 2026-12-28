@@ -46,7 +46,7 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 
 ## M3 — Operational V0.1
 
-- [ ] Prometheus metrics, structured logs, health and readiness endpoints.
+- [x] Task 016 — [Observability](docs/plans/016-observability.md). Prometheus metrics, structured JSON logs, health and readiness endpoints.
 - [ ] Password authentication and optional native TLS.
 - [ ] Parser fuzzing, integration tests and CI gates.
 - [ ] Test container execution, Linux cgroups and Kubernetes resource detection.

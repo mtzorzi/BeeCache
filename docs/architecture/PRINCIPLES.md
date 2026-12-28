@@ -14,6 +14,7 @@ A passing check covers a specific failure mode. Review the last column independe
 | Separate logical expiry from physical cleanup (006) | A stale event deletes a renewed value | `cargo test --locked expiration_tests` | Do expired keys appear absent before the next tick? |
 | Exact owner-local recency (007) | Moving a slot leaves a stale row position | `cargo test --locked lru` | Do both links and the moved key agree after removal? |
 | Protect live data on failed admission (004, 005, 007) | A large replacement deletes victims before discovering a deficit | `cargo test --locked sieve` | Are victims bounded, the target protected and all index charges retired exactly once? |
+| Keep telemetry bounded (009, 010) | A user command becomes a label | `cargo test --locked bounded_command_labels` | Are probe work and request data isolated from snapshots? |
 | Bound exposure (010) | A configuration opens the listener on all interfaces | `cargo test --locked tcp_loopback_only_and_bind_errors` | Do error paths disclose keys, values or credentials? |
 | Keep the build open and safe (000, 003) | A new dependency changes licenses or enables another runtime | `./scripts/check-local.sh` | Were sources, notices and resolved features reviewed? |
 | Match claims to evidence (011) | PING timing is presented as GET throughput | Inspect [measurement scope](../development/HARNESS.md) and [client](../../scripts/harness.py) | Did the workload reach the claimed subsystem on controlled hardware? |

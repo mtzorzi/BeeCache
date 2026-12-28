@@ -28,6 +28,7 @@ async fn serve(
     max_read: usize,
     mut pressure: impl FnMut() -> bool,
 ) {
+    let traffic = beecache::engine::stats::Connection::open();
     let mut decoder = Decoder::new(MAX_FRAME, MAX_ARGS);
     let mut buf = vec![0; 1024];
     let mut out = BytesMut::new();
@@ -35,13 +36,18 @@ async fn serve(
         let n = match socket.read(&mut buf).await {
             Ok(0) => {
                 if decoder.finish().is_err() {
-                    let _ = socket.write_all(b"-ERR truncated request\r\n").await;
+                    traffic.record(None, true, Duration::ZERO);
+                    let message = b"-ERR truncated request\r\n";
+                    if socket.write_all(message).await.is_ok() {
+                        traffic.bytes(0, message.len());
+                    }
                 }
                 return;
             }
             Ok(n) => n,
             Err(_) => return,
         };
+        traffic.bytes(n, 0);
         let grow = n == buf.len() && n < max_read;
         let mut input = &buf[..n];
         while !input.is_empty() {
@@ -49,30 +55,46 @@ async fn serve(
                 Ok(Some(args)) => args,
                 Ok(None) => break,
                 Err(_) => {
-                    let _ = socket.write_all(b"-ERR protocol error\r\n").await;
+                    traffic.record(None, true, Duration::ZERO);
+                    let message = b"-ERR protocol error\r\n";
+                    if socket.write_all(message).await.is_ok() {
+                        traffic.bytes(0, message.len());
+                    }
                     return;
                 }
             };
             out.clear();
-            if let Err(err) = execute(&mut session, &args, &mut out, pressure()).await {
+            let start = std::time::Instant::now();
+            let result = execute(&mut session, &args, &mut out, pressure()).await;
+            traffic.record(
+                args.first().map(|s| s.as_ref()),
+                result.is_err() || out.first() == Some(&b'-'),
+                start.elapsed(),
+            );
+            if let Err(err) = result {
                 let message: &[u8] = match err {
                     Error::InvalidExpiration => b"-ERR invalid expire time\r\n",
                     Error::OutOfMemory => {
                         b"-OOM command not allowed when used memory > 'maxmemory'.\r\n"
                     }
                     _ => {
-                        let _ = socket.write_all(b"-ERR engine unavailable\r\n").await;
+                        let message = b"-ERR engine unavailable\r\n";
+                        if socket.write_all(message).await.is_ok() {
+                            traffic.bytes(0, message.len());
+                        }
                         return;
                     }
                 };
                 if socket.write_all(message).await.is_err() {
                     return;
                 }
+                traffic.bytes(0, message.len());
                 continue;
             }
             if socket.write_all(&out).await.is_err() {
                 return;
             }
+            traffic.bytes(0, out.len());
             // Avoid retaining a large GET response on an idle connection.
             if out.capacity() > buf.len() {
                 out = BytesMut::new();

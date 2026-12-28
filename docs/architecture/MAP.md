@@ -35,6 +35,38 @@ flowchart TD
 | Expiration | [Shard](../../src/storage.rs), [wheel](../../src/storage/wheel.rs) | [worker timers](../../src/engine/tests.rs), [protocol](../../src/server/tests.rs) | 002, 004, 006 |
 | Engineering checks | [local gate](../../scripts/check-local.sh), [security](../../scripts/security.sh), [policy](../../deny.toml) | [harness](../development/HARNESS.md) | 000, 011 |
 
+## Observability
+
+[Worker counters](../../src/engine/stats.rs) live on dedicated threads.
+Each owner publishes one copy per second under a short per-worker lock.
+The [management listener](../../src/management.rs) serves a cached
+[Prometheus report](../../src/management/metrics.rs) through a watch channel.
+Scrapes never occupy a worker queue. Each HTTP connection serves one GET,
+with eight active handlers, 8 KiB of request headers, 32 header fields and
+a two-second total deadline. No request bodies or keep-alive.
+
+The resource monitor samples at roughly one-second intervals. Missing
+workers, worker snapshots aged at least three seconds or memory pressure
+withdraw readiness. Three consecutive samples with all connection permits
+in use or any full inbox also withdraw readiness. A healthy sample clears
+the streak. Reports expire after four seconds. Health remains independent
+of those checks. Readiness is a sampled signal, not a reservation.
+
+All metrics use the `beecache_` prefix. Worker labels are numeric indices.
+Command labels use a fixed vocabulary with other and invalid fallbacks.
+
+| Series | Meaning |
+| --- | --- |
+| commands_total, errors_total, command_duration_seconds | Connection worker dispatch including remote waits and encoding, excluding socket writes. Framing errors count as invalid with zero duration. Histogram buckets are cumulative. |
+| connections, connections_total, received_bytes_total, sent_bytes_total | Active handlers, opened handlers, bytes read and completely written responses on RESP2 sockets |
+| hits_total, misses_total | Owner lookups by GET, EXISTS and their multi-key variants, including duplicate occurrences |
+| expired_total, evicted_total | Physical expiry removals or reuse and live policy victims. Immediate EXPIRE is a deletion. |
+| objects, accounted_bytes, payload_bytes, shard_budget_bytes | Per-owner physical occupancy and storage limits. Compare owners for imbalance. |
+| queue_free_slots, queue_capacity, snapshot_age_seconds | Available permits, configured per-worker capacity and sample age at report generation |
+| memory_target_bytes, storage_budget_bytes, available_memory_bytes | Startup process target, storage allowance and sampled headroom |
+| process_resident_memory_bytes, cgroup_memory_current_bytes | Linux VmRSS and first visible memory controller usage (possibly shared). Unavailable samples are omitted. |
+| workers, read_buffer_limit_bytes, connection_limit, ready, memory_pressure | Effective configuration and admission signals |
+
 ## Follow a GET
 
 1. The [startup planner](../../src/resources.rs) combines

@@ -1,3 +1,4 @@
+mod management;
 mod resources;
 mod server;
 
@@ -7,12 +8,32 @@ use beecache::{
 };
 use std::{future::poll_fn, io, pin::pin, task::Poll};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn event(name: &'static str, fields: serde_json::Value) {
+    use std::io::Write;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let line = serde_json::json!({"event":name,"timestamp_ms":timestamp,"fields":fields});
+    let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+fn main() -> std::process::ExitCode {
+    match start() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            event("failure", serde_json::json!({"reason":err.to_string()}));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn start() -> Result<(), Box<dyn std::error::Error>> {
     // Port zero lets independent test processes bind without a port race.
     let port = match std::env::var("BEECACHE_PORT") {
         Ok(value) => value.parse::<u16>()?,
         Err(std::env::VarError::NotPresent) => 6379,
-        Err(err) => return Err(err.into()),
+        Err(_) => return Err("invalid environment encoding".into()),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -21,23 +42,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tick = match std::env::var("BEECACHE_TICK_MS") {
         Ok(value) => std::time::Duration::from_millis(value.parse()?),
         Err(std::env::VarError::NotPresent) => beecache::storage::DEFAULT_TICK,
-        Err(err) => return Err(err.into()),
+        Err(_) => return Err("invalid environment encoding".into()),
     };
     let plan = resources::Plan::load()?;
     let policy = eviction_policy(
         std::env::var("BEECACHE_EVICTION"),
         std::env::var("BEECACHE_SIEVE_RESERVE_PERCENT"),
     )?;
+    let management = match std::env::var("BEECACHE_MANAGEMENT_ADDR") {
+        Ok(value) => value.parse::<std::net::SocketAddr>()?,
+        Err(std::env::VarError::NotPresent) => ([127, 0, 0, 1], 9090).into(),
+        Err(_) => return Err("invalid management address".into()),
+    };
+    event(
+        "configuration",
+        serde_json::json!({"tick_ms":tick.as_millis(),"policy":format!("{policy:?}"),"external_management":!management.ip().is_loopback()}),
+    );
     let engine = Engine::start_with_policy(plan.workers, plan.queue, tick, plan.storage, policy)?;
     runtime.block_on(async {
-        let result = run(&engine, port, &plan).await;
+        let result = run(&engine, port, &plan, management).await;
         engine.shutdown().await?;
+        event("stopped", serde_json::json!({}));
         result?;
         Ok(())
     })
 }
 
-async fn run(engine: &Engine, port: u16, plan: &resources::Plan) -> io::Result<()> {
+async fn run(
+    engine: &Engine,
+    port: u16,
+    plan: &resources::Plan,
+    address: std::net::SocketAddr,
+) -> io::Result<()> {
+    let http = tokio::net::TcpListener::bind(address).await?;
+    let management = http.local_addr()?;
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let buffer = plan.buffer;
     let listener = engine
         .listen(
@@ -46,18 +86,33 @@ async fn run(engine: &Engine, port: u16, plan: &resources::Plan) -> io::Result<(
             move |s, session| server::handle_sized(s, session, buffer),
         )
         .await?;
-    println!("{BANNER} listening on {}", listener.address);
+    let (reports, reader) = tokio::sync::watch::channel(management::Report::default());
+    let mut service = tokio::spawn(management::serve(http, reader));
+    let monitor = tokio::spawn(management::monitor(engine.client(), *plan, reports.clone()));
+    event(
+        "listening",
+        serde_json::json!({"server":BANNER,"resp":listener.address,"management":management}),
+    );
     let mut stopped = pin!(listener.wait());
     let mut interrupt = pin!(tokio::signal::ctrl_c());
-    let mut monitor = pin!(plan.monitor());
-    poll_fn(|cx| {
-        let _ = monitor.as_mut().poll(cx);
+    let result = poll_fn(|cx| {
+        #[cfg(unix)]
+        if term.poll_recv(cx).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        if let Poll::Ready(done) = std::pin::Pin::new(&mut service).poll(cx) {
+            return Poll::Ready(done.map_err(io::Error::other).and_then(|v| v));
+        }
         match stopped.as_mut().poll(cx) {
             Poll::Ready(result) => Poll::Ready(result),
             Poll::Pending => interrupt.as_mut().poll(cx),
         }
     })
-    .await
+    .await;
+    monitor.abort();
+    reports.send_replace(management::Report::default());
+    event("draining", serde_json::json!({"ready":false}));
+    result
 }
 
 fn storage_bytes(input: &str) -> Result<usize, &'static str> {
