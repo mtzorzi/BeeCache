@@ -370,3 +370,165 @@ fn resource_pressure_recovery_on_one_connection() {
             .unwrap();
         });
 }
+
+#[test]
+fn pipeline_prefix_survives_terminal_errors() {
+    let commands: &[&[&[u8]]] = &[&[b"PING"], &[b"BAD"], &[b"PING"]];
+    for (tail, error) in [
+        (b"*1\r\n$4\r\nPI".as_slice(), "truncated request"),
+        (b"invalid\r\n*1\r\n$4\r\nPING\r\n", "protocol error"),
+    ] {
+        let expected = format!("+PONG\r\n-ERR unknown command\r\n+PONG\r\n-ERR {error}\r\n");
+        exchange(commands, tail, expected.as_bytes());
+    }
+}
+
+#[test]
+fn deep_pipeline_crosses_read_and_reply_limits() {
+    let value = vec![0xff; 513];
+    let mut commands: Vec<&[&[u8]]> = Vec::new();
+    let set: &[&[u8]] = &[b"SET", b"k", &value];
+    let get: &[&[u8]] = &[b"GET", b"k"];
+    commands.push(set);
+    let mut expected = b"+OK\r\n".to_vec();
+    for _ in 0..1024 {
+        commands.push(get);
+        expected.extend(b"$513\r\n");
+        expected.extend(&value);
+        expected.extend(b"\r\n");
+    }
+    exchange_on(Engine::start(2, 1).unwrap(), &commands, b"", &expected, 2);
+}
+
+#[test]
+fn batch_limits_are_independent() {
+    let now = Instant::now();
+    let mut batch = ReplyBatch::default();
+    for _ in 1..MAX_REPLIES {
+        batch.append(b"+OK\r\n", now);
+        assert!(!batch.full(now));
+    }
+    assert!(!batch.full(now + MAX_BATCH_TIME - Duration::from_nanos(1)));
+    assert!(batch.full(now + MAX_BATCH_TIME));
+    batch.append(b"+OK\r\n", now);
+    assert!(batch.full(now));
+
+    let mut batch = ReplyBatch::default();
+    batch.append(&vec![0; MAX_BATCH_BYTES - 1], now);
+    assert!(!batch.full(now));
+    assert!(!batch.fits(b"ab"));
+    assert!(batch.fits(b"a"));
+    batch.append(b"a", now);
+    assert!(batch.full(now));
+    assert_eq!(batch.bytes.capacity(), MAX_BATCH_BYTES);
+}
+
+#[test]
+fn incomplete_next_frame_does_not_delay_a_reply() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let engine = Engine::start(1, 1).unwrap();
+                let listener = engine
+                    .listen(([127, 0, 0, 1], 0).into(), 1, handle)
+                    .await
+                    .unwrap();
+                let mut client = TcpStream::connect(listener.address).await.unwrap();
+                client
+                    .write_all(b"*1\r\n$4\r\nPING\r\n*1\r\n$4\r\nPI")
+                    .await
+                    .unwrap();
+                let mut reply = [0; 7];
+                client.read_exact(&mut reply).await.unwrap();
+                assert_eq!(&reply, b"+PONG\r\n");
+                client.write_all(b"NG\r\n").await.unwrap();
+                client.read_exact(&mut reply).await.unwrap();
+                assert_eq!(&reply, b"+PONG\r\n");
+                engine.shutdown().await.unwrap();
+            })
+            .await
+            .unwrap();
+        });
+}
+
+#[test]
+fn blocked_batch_bounds_dispatch_and_disconnect_stops_it() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let engine = Engine::start(1, 1).unwrap();
+                let listener = engine
+                    .listen(
+                        ([127, 0, 0, 1], 0).into(),
+                        1,
+                        |mut socket, session| async move {
+                            // Force a short write followed by Pending, independent of TCP buffer sizes.
+                            let (writer, mut reader) = tokio::io::duplex(1);
+                            let requests = b"*1\r\n$4\r\nPING\r\n".repeat(2 * MAX_REPLIES);
+                            let calls = std::cell::Cell::new(0u8);
+                            let mut handler = pin!(serve(
+                                tokio::io::join(&requests[..], writer),
+                                session,
+                                1024,
+                                || {
+                                    calls.set(calls.get() + 1);
+                                    false
+                                },
+                                Access::new(None),
+                                Connection::open()
+                            ));
+                            let first = poll_fn(|cx| Poll::Ready(handler.as_mut().poll(cx))).await;
+                            assert!(first.is_pending());
+                            let before = calls.get();
+                            assert_eq!(reader.read_u8().await.unwrap(), b'+');
+                            drop(reader);
+                            handler.await;
+                            socket.write_all(&[before, calls.get()]).await.unwrap();
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let mut client = TcpStream::connect(listener.address).await.unwrap();
+                let mut counts = [0; 2];
+                client.read_exact(&mut counts).await.unwrap();
+                assert!((1..=MAX_REPLIES as u8).contains(&counts[0]));
+                assert_eq!(counts[0], counts[1]);
+                engine.shutdown().await.unwrap();
+            })
+            .await
+            .unwrap();
+        });
+}
+
+#[test]
+fn pending_owner_cannot_hold_earlier_replies() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut batch = ReplyBatch::default();
+            batch.append(b"+OK\r\n", Instant::now());
+            batch.append(b":1\r\n", Instant::now());
+            let (mut server, mut peer) = tokio::io::duplex(32);
+            let (release, wait) = tokio::sync::oneshot::channel();
+            let traffic = Connection::open();
+            let mut command = pin!(batch.complete(wait, &mut server, &traffic));
+            let first = poll_fn(|cx| Poll::Ready(command.as_mut().poll(cx))).await;
+            assert!(first.is_pending());
+            let mut buf = [0; 9];
+            tokio::time::timeout(Duration::from_secs(2), peer.read_exact(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&buf, b"+OK\r\n:1\r\n");
+            release.send(42).unwrap();
+            assert_eq!(command.await.unwrap().0.unwrap(), 42);
+        });
+}

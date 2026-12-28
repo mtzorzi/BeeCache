@@ -59,7 +59,7 @@ Command labels use a fixed vocabulary with other and invalid fallbacks.
 | Series | Meaning |
 | --- | --- |
 | commands_total, errors_total, command_duration_seconds | Connection worker dispatch including remote waits and encoding, excluding socket writes. Framing errors count as invalid with zero duration. Histogram buckets are cumulative. |
-| connections, connections_total, received_bytes_total, sent_bytes_total | Active handlers, opened handlers, bytes read and completely written responses on RESP2 sockets |
+| connections, connections_total, received_bytes_total, sent_bytes_total | Active handlers, opened handlers, bytes read and successfully flushed output on RESP2 sockets |
 | hits_total, misses_total | Owner lookups by GET, EXISTS and their multi-key variants, including duplicate occurrences |
 | expired_total, evicted_total | Physical expiry removals or reuse and live policy victims. Immediate EXPIRE is a deletion. |
 | objects, accounted_bytes, payload_bytes, shard_budget_bytes | Per-owner physical occupancy and storage limits. Compare owners for imbalance. |
@@ -73,7 +73,7 @@ Command labels use a fixed vocabulary with other and invalid fallbacks.
 [Security configuration](../../src/security.rs) loads credentials before
 binding. Only booleans enter the configuration event. Each connection
 owns an Access state. The [handler](../../src/server.rs) accepts either
-plain TCP or a rustls stream and explicitly flushes each reply. The password
+plain TCP or a rustls stream and explicitly flushes each output batch. The password
 source and TLS identity are independent. A plain connection can require AUTH.
 When TLS is configured, the same listener never accepts plaintext.
 The handler gates each decoded frame before pressure handling, routing and storage access.
@@ -101,7 +101,8 @@ before encryption or after decryption. AUTH has a fixed command label.
 2. Each OS thread runs one current-thread Tokio runtime and LocalSet.
    The handler reads up to 8192 bytes at a time. The decoder retains partial
    state, caps the wire frame at 1 MiB and allows at most 16 arguments.
-   The next request waits for the current effect and reply write.
+   The next request waits for the current effect and reply encoding.
+   The session can group replies from this read. See [PERF-001](../plans/PERF-001-resp2-batching.md).
 3. Session::get checks the owner. Local access clones the stored Bytes while
    borrowing the worker's Rc<RefCell<Shard>>. The borrow ends before any await.
    Remote access calls Client::get. Router selects an owner, admission waits

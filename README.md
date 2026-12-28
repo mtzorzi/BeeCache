@@ -91,7 +91,9 @@ remains unauthenticated and unencrypted. Keep it on a restricted interface.
 ### Pipelines and multi-key commands
 
 Send consecutive RESP2 requests without waiting between writes. Each connection
-executes one command at a time and writes its reply before the next command.
+executes one command at a time. Replies stay in order and can share a write.
+The server sends pending replies before reading more input, even if the next
+frame is incomplete. An isolated request needs no extra round trip or timer.
 Other clients can run between commands. A pipeline is not a transaction.
 
 | Command | Same-shard behavior |
