@@ -128,7 +128,9 @@ impl Shard {
             None
         };
         for victim in victims.keys {
-            self.delete(&victim);
+            if self.delete(&victim) {
+                self.removed(false);
+            }
         }
         if let Some(table) = fallback
             && self.entries.len() == self.entries.capacity()
@@ -345,7 +347,9 @@ impl Shard {
                 None
             };
             for key in victims.keys {
-                self.delete_at(&key, now);
+                if self.delete_at(&key, now) {
+                    self.removed(false);
+                }
             }
             if let Some((table, cost)) = fallback
                 && rows > self.entries.capacity()

@@ -1,11 +1,11 @@
 """Exercise a private release build over loopback. Requires Linux and Python 3.10+."""
 import argparse
 import hashlib
+import http.client
 import json
 import math
 import os
 import platform
-import re
 import select
 import signal
 import socket
@@ -35,16 +35,29 @@ def build():
 
 @contextmanager
 def server(binary):
-    with subprocess.Popen([binary], cwd=ROOT, stdout=subprocess.PIPE,
-                          env={**os.environ, "BEECACHE_PORT": "0"}) as child:
+    with subprocess.Popen([binary], cwd=ROOT, stdout=subprocess.PIPE, bufsize=0,
+                          env={**os.environ, "BEECACHE_PORT": "0",
+                               "BEECACHE_MANAGEMENT_ADDR": "127.0.0.1:0"}) as child:
         try:
-            if not select.select([child.stdout], [], [], 5)[0]:
-                raise TimeoutError("server startup timed out")
-            match = re.fullmatch(rb"BeeCache \S+ listening on 127\.0\.0\.1:(\d+)\n",
-                                 child.stdout.readline(256))
-            if not match or child.poll() is not None:
-                raise RuntimeError("server failed to announce its loopback endpoint")
-            yield ("127.0.0.1", int(match[1]))
+            deadline = time.monotonic() + 5
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                    raise TimeoutError("server startup timed out")
+                line = child.stdout.readline(4096)
+                if not line:
+                    raise RuntimeError("server failed before announcing its listener")
+                event = json.loads(line)
+                if event["event"] == "listening":
+                    break
+            host, port = event["fields"]["resp"].rsplit(":", 1)
+            if host != "127.0.0.1" or child.poll() is not None:
+                raise RuntimeError("expected a live loopback listener")
+            yield (host, int(port))
+            management = event["fields"]["management"]
+            if not management.startswith("127.0.0.1:"):
+                raise ValueError("management listener escaped loopback")
+            check_management(management)
         finally:
             if child.poll() is None:
                 child.send_signal(signal.SIGINT)
@@ -56,6 +69,31 @@ def server(binary):
                 raise
         if code:
             raise RuntimeError(f"server exited with status {code}")
+
+
+def check_management(address):
+    deadline = time.monotonic() + 6
+    while True:
+        for path in ("/healthz", "/readyz", "/metrics"):
+            conn = http.client.HTTPConnection(address, timeout=2)
+            try:
+                conn.request("GET", path)
+                response = conn.getresponse()
+                body = response.read()
+            finally:
+                conn.close()
+            if response.status == 503 and path != "/healthz":
+                break
+            if response.status != 200:
+                raise ValueError("unexpected management status")
+        else:
+            if b"beecache_command_duration_seconds_bucket" in body and any(
+                    line.startswith(b"beecache_commands_total{") and
+                    not line.endswith(b"} 0") for line in body.splitlines()):
+                return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("expected ready endpoint and published commands")
+        time.sleep(0.1)
 
 
 def request(*args):

@@ -52,7 +52,7 @@ malformed frames close the connection. See the [batch plan](docs/plans/014-multi
 The binary selects workers, storage, connections, queues and buffer sizes
 at startup. It targets 75% of available effective memory for the process.
 This replaces the binary's fixed 64 MiB storage default. Check the effective
-settings on stderr. Budget estimates cannot guarantee RSS or prevent OOM.
+settings in the JSON events on stdout. Budget estimates cannot guarantee RSS or prevent OOM.
 See the [resource model](docs/architecture/MEMORY.md#startup-resources).
 
 For a small instance with arbitrary multi-key combinations, run
@@ -193,7 +193,46 @@ waiting for cleanup. See [Task 008](docs/plans/008-expiration.md).
 
 Run `cargo run --locked --release` and try `redis-cli -2 PING` in another
 terminal. Stop with Ctrl+C. The default port is 6379. Set `BEECACHE_PORT=0`
-to let the OS choose a free port and read it from the startup line.
+to let the OS choose a free port and read it from the `listening` event.
+
+## Observability
+
+The binary binds a separate HTTP listener on `127.0.0.1:9090` by default.
+Both listeners must bind successfully. Choose a different numeric socket
+address with `BEECACHE_MANAGEMENT_ADDR`. Port zero requests a free port.
+This endpoint has no authentication or TLS. Keep loopback unless probes
+or scraping require another interface on a restricted network. Changing
+this address does not expose the RESP2 listener.
+
+```sh
+curl -i http://127.0.0.1:9090/healthz
+curl -i http://127.0.0.1:9090/readyz
+curl -fsS http://127.0.0.1:9090/metrics
+```
+
+| GET path | Behavior |
+| --- | --- |
+| /healthz | 200 while the HTTP loop responds, independent of queue pressure |
+| /readyz | 200 when ready. 503 during initialization, pressure, sustained saturation, stale worker reports or draining |
+| /metrics | Prometheus text 0.0.4 from the latest report. 503 if no fresh report exists |
+
+Use readiness for routing and health for liveness. Activity is sampled
+approximately once per second. A single busy instant need not change readiness.
+For Prometheus running on the same host, add a scrape job like this
+
+```yaml
+scrape_configs:
+  - job_name: beecache
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+```
+
+The binary writes one JSON object per event to stdout, replacing the old
+plain startup line. Read `fields.resp` and `fields.management` from the
+`listening` event. Startup, resource sources, readiness changes, pressure
+transitions, shutdown and failures carry a Unix timestamp in milliseconds.
+No per-request logging. SIGINT and Unix SIGTERM withdraw readiness and drain
+accepted engine commands. See [metric semantics](docs/architecture/MAP.md#observability).
 
 ## Development commands
 

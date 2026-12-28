@@ -1,5 +1,6 @@
 //! Fixed worker pool with one private shard per OS thread.
 mod batch;
+pub mod stats;
 pub mod tcp;
 pub use batch::{Batch, BatchReply};
 use std::{
@@ -122,6 +123,7 @@ impl Command {
 // Keep capacity permits separate from MPSC reservations. A suspended
 // producer must never hold the receiver open during shutdown.
 struct Queue {
+    stats: stats::Published,
     tx: mpsc::Sender<(Command, Option<tokio::sync::OwnedSemaphorePermit>)>,
     slots: Arc<Semaphore>,
 }
@@ -135,6 +137,7 @@ impl Queue {
         (
             Self {
                 tx,
+                stats: Default::default(),
                 slots: Arc::new(Semaphore::new(capacity)),
             },
             rx,
@@ -256,7 +259,25 @@ impl Client {
     }
 }
 
-async fn serve(mut rx: Inbox, tick: Duration, budget: usize, policy: EvictionPolicy) {
+#[cfg(test)]
+async fn serve(rx: Inbox, tick: Duration, budget: usize, policy: EvictionPolicy) {
+    worker_loop(
+        rx,
+        tick,
+        budget,
+        policy,
+        (Default::default(), Arc::new(Semaphore::new(1))),
+    )
+    .await;
+}
+
+async fn worker_loop(
+    mut rx: Inbox,
+    tick: Duration,
+    budget: usize,
+    policy: EvictionPolicy,
+    published: (stats::Published, Arc<Semaphore>),
+) {
     let shard = Rc::new(RefCell::new(
         Shard::configured(tick, budget, policy).expect("validated shard budget"),
     ));
@@ -269,6 +290,19 @@ async fn serve(mut rx: Inbox, tick: Duration, budget: usize, policy: EvictionPol
             local.borrow_mut().reclaim();
         }
     });
+    let local = shard.clone();
+    let reporter = tokio::task::spawn_local(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            stats::publish(
+                &published.0,
+                &local.borrow(),
+                published.1.available_permits(),
+            );
+        }
+    });
     while let Some((command, slot)) = rx.recv().await {
         drop(slot);
         match command {
@@ -278,6 +312,7 @@ async fn serve(mut rx: Inbox, tick: Duration, budget: usize, policy: EvictionPol
         }
     }
     cleanup.abort();
+    reporter.abort();
 }
 
 fn join_all(threads: Vec<JoinHandle<()>>) -> Result<(), Error> {
@@ -350,6 +385,7 @@ impl Engine {
             let budget = total / workers + usize::from(id < total % workers);
             let (tx, rx) = Queue::new(capacity);
 
+            let published = (tx.stats.clone(), tx.slots.clone());
             let (ready, started) = std::sync::mpsc::sync_channel(1);
             let worker = thread::Builder::new()
                 .name(format!("beecache-{id}"))
@@ -361,8 +397,10 @@ impl Engine {
                     {
                         Ok(runtime) => {
                             if ready.send(Ok(())).is_ok() {
-                                tokio::task::LocalSet::new()
-                                    .block_on(&runtime, serve(rx, tick, budget, policy));
+                                tokio::task::LocalSet::new().block_on(
+                                    &runtime,
+                                    worker_loop(rx, tick, budget, policy, published),
+                                );
                             }
                         }
                         Err(err) => {

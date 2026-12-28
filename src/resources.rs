@@ -18,18 +18,19 @@ struct Limits {
     cpus: usize,
     fds: usize,
     container: bool,
+    current: Option<u64>,
     memory_bound: bool,
     cpu_bound: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Plan {
     pub workers: usize,
     pub queue: usize,
     pub storage: usize,
     pub connections: usize,
     pub buffer: usize,
-    target: u64,
+    pub target: u64,
     low: u64,
 }
 
@@ -51,22 +52,14 @@ impl Plan {
         let limits = linux::detect();
         let config = Config::load()?;
         let plan = Self::size(limits, &config)?;
-        eprintln!(
-            "startup cpu={} memory={} available={} remaining_fds={} cgroup_cpu={} cgroup_memory={} container={} explicit_keys={:?} target={} workers={} storage={} connections={} queue={} read_max={}",
-            limits.cpus,
-            limits.memory,
-            limits.free,
-            limits.fds,
-            limits.cpu_bound,
-            limits.memory_bound,
-            limits.container,
-            config.0.keys().collect::<Vec<_>>(),
-            plan.target,
-            plan.workers,
-            plan.storage,
-            plan.connections,
-            plan.queue,
-            plan.buffer
+        crate::event(
+            "resources",
+            serde_json::json!({
+               "cpu":limits.cpus,"memory":limits.memory,"available":limits.free,"remaining_fds":limits.fds,
+               "cgroup_cpu":limits.cpu_bound,"cgroup_memory":limits.memory_bound,"container":limits.container,
+               "target":plan.target,"workers":plan.workers,"storage":plan.storage,"connections":plan.connections,
+               "queue":plan.queue,"read_max":plan.buffer
+            }),
         );
         Ok(plan)
     }
@@ -162,17 +155,20 @@ impl Plan {
         })
     }
 
-    pub async fn monitor(&self) {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            let free = tokio::task::spawn_blocking(|| linux::detect().free)
-                .await
-                .unwrap_or(0);
-            PRESSURE.store(
-                pressure(free, self.low, under_pressure()),
-                Ordering::Relaxed,
-            );
+    pub async fn sample(&self) -> (Option<u64>, Option<u64>, u64) {
+        let (rss, current, free) = tokio::task::spawn_blocking(|| {
+            let l = linux::detect();
+            (linux::rss(), l.current, l.free)
+        })
+        .await
+        .unwrap_or((None, None, 0));
+        let old = under_pressure();
+        let new = pressure(free, self.low, old);
+        PRESSURE.store(new, Ordering::Relaxed);
+        if old != new {
+            crate::event("memory_pressure", serde_json::json!({"active":new}));
         }
+        (rss, current, free)
     }
 }
 
@@ -195,6 +191,7 @@ mod tests {
             fds: 256,
             container: false,
             cpu_bound: false,
+            current: None,
             memory_bound: false,
         }
     }

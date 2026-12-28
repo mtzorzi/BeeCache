@@ -75,8 +75,17 @@ impl Index {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Counters {
+    pub hits: u64,
+    pub misses: u64,
+    pub expired: u64,
+    pub evicted: u64,
+}
+
 /// An independent collection of binary entries with a fixed storage budget.
 pub struct Shard {
+    pub(crate) counters: std::cell::Cell<Counters>,
     entries: HashMap<Arc<[u8]>, Entry, RandomState>,
     index: Index,
     headroom: Option<sieve::Headroom>,
@@ -99,6 +108,7 @@ impl Shard {
 
     pub(crate) fn with_tick(tick: Duration) -> Self {
         Self {
+            counters: Default::default(),
             index: Index::None,
             headroom: None,
             entries: HashMap::with_hasher(RandomState::new()),
@@ -158,6 +168,11 @@ impl Shard {
         match self.entries.entry_ref(key) {
             EntryRef::Occupied(mut entry) => {
                 let row = entry.get_mut();
+                if !row.live(now) {
+                    let mut c = self.counters.get();
+                    c.expired += 1;
+                    self.counters.set(c);
+                }
                 self.payload.values = sub(self.payload.values, row.value.len());
                 if let Some(old) = row.deadline {
                     self.wheel.cancel(old, key);
@@ -217,10 +232,14 @@ impl Shard {
     }
 
     pub(crate) fn get_at(&self, key: &[u8], now: Instant) -> Option<&Bytes> {
-        let entry = self.entries.get(key)?;
-        if !entry.live(now) {
+        let mut counts = self.counters.get();
+        let Some(entry) = self.entries.get(key).filter(|e| e.live(now)) else {
+            counts.misses += 1;
+            self.counters.set(counts);
             return None;
-        }
+        };
+        counts.hits += 1;
+        self.counters.set(counts);
         match &self.index {
             Index::None => {}
             Index::Sieve(_) => entry.visited.store(true, Relaxed),
@@ -231,6 +250,16 @@ impl Shard {
 
     pub fn exists(&self, key: &[u8]) -> bool {
         self.get(key).is_some()
+    }
+
+    fn removed(&self, expired: bool) {
+        let mut c = self.counters.get();
+        if expired {
+            c.expired += 1;
+        } else {
+            c.evicted += 1;
+        }
+        self.counters.set(c);
     }
 
     pub fn delete(&mut self, key: &[u8]) -> bool {
@@ -244,6 +273,9 @@ impl Shard {
         self.index.remove(old.sequence, &mut self.entries);
         self.payload.remove(key, &old);
         let live = old.live(now);
+        if !live {
+            self.removed(true);
+        }
         if let Some(at) = old.deadline {
             self.wheel.cancel(at, key);
         }
@@ -307,6 +339,9 @@ impl Shard {
                 let old = self.entries.remove(key).expect("matched deadline");
                 self.index.remove(old.sequence, &mut self.entries);
                 self.payload.remove(key, &old);
+                let mut counts = self.counters.get();
+                counts.expired += 1;
+                self.counters.set(counts);
             }
         })
     }
@@ -655,4 +690,21 @@ mod expiration_tests {
             assert!(s.is_empty());
         });
     }
+}
+
+#[test]
+fn telemetry_counts_hits_misses_expiry_and_eviction() {
+    let mut s = Shard::with_policy(DEFAULT_STORAGE_BYTES, EvictionPolicy::Lru).unwrap();
+    s.set(b"k", b"v").unwrap();
+    s.budget = s.memory_usage().accounted_bytes;
+    assert!(s.exists(b"k"));
+    assert!(!s.exists(b"z"));
+    s.set(b"a", b"x").unwrap();
+    s.budget = DEFAULT_STORAGE_BYTES;
+    s.change_ttl(b"a", Some(Duration::from_secs(1))).unwrap();
+    let now = Instant::now() + Duration::from_secs(2);
+    assert!(s.get_at(b"a", now).is_none());
+    assert!(!s.delete_at(b"a", now));
+    let c = s.counters.get();
+    assert_eq!((c.hits, c.misses, c.expired, c.evicted), (1, 2, 1, 1));
 }
