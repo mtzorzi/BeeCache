@@ -30,3 +30,4 @@ decision, link the superseding ADR. Deferred records have no approved version.
 | [015](015-kubernetes.md) | Kubernetes Deployment & Helm Distribution | Accepted | v3 |
 | [016](016-memory-compression.md) | Adaptive Memory Compression | Deferred | — |
 | [017](017-gateway.md) | BeeCache Gateway: Intelligent Routing & Multi-Level Caching | Deferred | — |
+| [018](018-latency-aware-cache.md) | Latency-Aware Cache, Circuit Breaker & Slow Log | Deferred | — |
