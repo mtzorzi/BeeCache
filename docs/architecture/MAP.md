@@ -67,6 +67,24 @@ Command labels use a fixed vocabulary with other and invalid fallbacks.
 | process_resident_memory_bytes, cgroup_memory_current_bytes | Linux VmRSS and first visible memory controller usage (possibly shared). Unavailable samples are omitted. |
 | workers, read_buffer_limit_bytes, connection_limit, ready, memory_pressure | Effective configuration and admission signals |
 
+## RESP2 transport and authentication
+
+[Security configuration](../../src/security.rs) loads credentials before
+binding. Only booleans enter the configuration event. Each connection
+owns an Access state. The [handler](../../src/server.rs) accepts either
+plain TCP or a rustls stream and explicitly flushes each reply. It gates
+every decoded frame before pressure handling, routing and storage access.
+Only AUTH can unlock a protected session. Later frames in the same read
+observe the result immediately. The comparison uses fixed-size length-prefixed
+buffers and subtle. Zeroizing buffers cover configured and comparison
+material. The environment and generic RESP2 buffers can retain copies.
+
+The listener permit spans handshake, AUTH and the session. A handshake
+failure closes the socket. A failed reauthentication starts a new deadline
+only when leaving the authenticated state. Management and the in-process
+Rust API remain separate. RESP2 byte counters describe application data
+before encryption or after decryption. AUTH has a fixed command label.
+
 ## Follow a GET
 
 1. The [startup planner](../../src/resources.rs) combines

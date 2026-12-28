@@ -34,9 +34,12 @@ def build():
 
 
 @contextmanager
-def server(binary):
+def server(binary, *, security=None):
+    # Never send developer credentials to a test process.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("BEECACHE_PASSWORD", "BEECACHE_TLS_"))}
     with subprocess.Popen([binary], cwd=ROOT, stdout=subprocess.PIPE, bufsize=0,
-                          env={**os.environ, "BEECACHE_PORT": "0",
+                          env={**env, **(security or {}), "BEECACHE_PORT": "0",
                                "BEECACHE_MANAGEMENT_ADDR": "127.0.0.1:0"}) as child:
         try:
             deadline = time.monotonic() + 5

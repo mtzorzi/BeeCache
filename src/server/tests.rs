@@ -330,10 +330,17 @@ fn resource_pressure_recovery_on_one_connection() {
                 let listener = engine
                     .listen(([127, 0, 0, 1], 0).into(), 1, |s, session| {
                         let mut command = 0;
-                        serve(s, session, 2048, move || {
-                            command += 1;
-                            (2..=7).contains(&command)
-                        })
+                        serve(
+                            s,
+                            session,
+                            2048,
+                            move || {
+                                command += 1;
+                                (2..=7).contains(&command)
+                            },
+                            Access::new(None),
+                            beecache::engine::stats::Connection::open(),
+                        )
                     })
                     .await
                     .unwrap();

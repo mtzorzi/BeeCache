@@ -9,6 +9,17 @@ ignore = []
 # Require the MIT option for dual-licensed crates in the current graph.
 allow = ["GPL-3.0-only", "MIT"]
 
+# ADR-000 and ADR-010. Exact grants for the audited rustls graph.
+# Re-evaluate notices and compatibility at every version change.
+exceptions = [
+    { crate = "dunce@1.0.5", allow = ["Apache-2.0"] },
+    { crate = "aws-lc-rs@1.20.0", allow = ["ISC"] },
+    { crate = "aws-lc-sys@0.48.0", allow = ["ISC", "Apache-2.0", "BSD-3-Clause"] },
+    { crate = "rustls-webpki@0.103.17", allow = ["ISC"] },
+    { crate = "untrusted@0.9.0", allow = ["ISC"] },
+    { crate = "subtle@2.6.1", allow = ["BSD-3-Clause"] },
+]
+
 [bans]
 wildcards = "deny"
 multiple-versions = "warn"

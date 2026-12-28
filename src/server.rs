@@ -1,4 +1,5 @@
 //! Sequential RESP2 dispatch keeps effects and replies in connection order.
+use crate::security::{Access, Security};
 use beecache::{
     engine::{Batch, BatchReply, Error, SetCondition, tcp::Session},
     resp2::{Decoder, Reply},
@@ -6,7 +7,7 @@ use beecache::{
 use bytes::{Bytes, BytesMut};
 use std::time::Duration;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
 };
 
@@ -15,30 +16,81 @@ const MAX_ARGS: usize = 16;
 
 #[cfg(test)]
 pub async fn handle(socket: TcpStream, session: Session) {
-    handle_sized(socket, session, 8192).await
+    handle_sized(socket, session, 8192, Security::default()).await
 }
 
-pub async fn handle_sized(socket: TcpStream, session: Session, max_read: usize) {
-    serve(socket, session, max_read, crate::resources::under_pressure).await
+pub async fn handle_sized(
+    socket: TcpStream,
+    session: Session,
+    max_read: usize,
+    security: Security,
+) {
+    let traffic = beecache::engine::stats::Connection::open();
+    let access = Access::new(security.password);
+    if let Some(acceptor) = security.tls {
+        if let Ok(Ok(mut tls)) =
+            tokio::time::timeout(Duration::from_secs(5), acceptor.accept(socket)).await
+        {
+            serve(
+                &mut tls,
+                session,
+                max_read,
+                crate::resources::under_pressure,
+                access,
+                traffic,
+            )
+            .await;
+            let _ = tokio::time::timeout(Duration::from_secs(1), tls.shutdown()).await;
+        }
+    } else {
+        serve(
+            socket,
+            session,
+            max_read,
+            crate::resources::under_pressure,
+            access,
+            traffic,
+        )
+        .await;
+    }
+}
+
+async fn send(socket: &mut (impl AsyncWrite + Unpin), data: &[u8]) -> std::io::Result<()> {
+    socket.write_all(data).await?;
+    socket.flush().await
 }
 
 async fn serve(
-    mut socket: TcpStream,
+    mut socket: impl AsyncRead + AsyncWrite + Unpin,
     mut session: Session,
     max_read: usize,
     mut pressure: impl FnMut() -> bool,
+    mut access: Access,
+    traffic: beecache::engine::stats::Connection,
 ) {
-    let traffic = beecache::engine::stats::Connection::open();
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut decoder = Decoder::new(MAX_FRAME, MAX_ARGS);
     let mut buf = vec![0; 1024];
     let mut out = BytesMut::new();
     loop {
-        let n = match socket.read(&mut buf).await {
+        let read = socket.read(&mut buf);
+        let result = if access.locked {
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            let Ok(result) = tokio::time::timeout_at(deadline, read).await else {
+                return;
+            };
+            result
+        } else {
+            read.await
+        };
+        let n = match result {
             Ok(0) => {
                 if decoder.finish().is_err() {
                     traffic.record(None, true, Duration::ZERO);
                     let message = b"-ERR truncated request\r\n";
-                    if socket.write_all(message).await.is_ok() {
+                    if send(&mut socket, message).await.is_ok() {
                         traffic.bytes(0, message.len());
                     }
                 }
@@ -57,7 +109,7 @@ async fn serve(
                 Err(_) => {
                     traffic.record(None, true, Duration::ZERO);
                     let message = b"-ERR protocol error\r\n";
-                    if socket.write_all(message).await.is_ok() {
+                    if send(&mut socket, message).await.is_ok() {
                         traffic.bytes(0, message.len());
                     }
                     return;
@@ -65,7 +117,16 @@ async fn serve(
             };
             out.clear();
             let start = std::time::Instant::now();
-            let result = execute(&mut session, &args, &mut out, pressure()).await;
+            let was_locked = access.locked;
+            let result = if let Some(reply) = access.check(&args) {
+                reply.encode(&mut out).expect("static AUTH reply");
+                if !was_locked && access.locked {
+                    deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                }
+                Ok(())
+            } else {
+                execute(&mut session, &args, &mut out, pressure()).await
+            };
             traffic.record(
                 args.first().map(|s| s.as_ref()),
                 result.is_err() || out.first() == Some(&b'-'),
@@ -79,19 +140,28 @@ async fn serve(
                     }
                     _ => {
                         let message = b"-ERR engine unavailable\r\n";
-                        if socket.write_all(message).await.is_ok() {
+                        if send(&mut socket, message).await.is_ok() {
                             traffic.bytes(0, message.len());
                         }
                         return;
                     }
                 };
-                if socket.write_all(message).await.is_err() {
+                if send(&mut socket, message).await.is_err() {
                     return;
                 }
                 traffic.bytes(0, message.len());
                 continue;
             }
-            if socket.write_all(&out).await.is_err() {
+            let write = send(&mut socket, &out);
+            let sent = if access.locked {
+                let Ok(result) = tokio::time::timeout_at(deadline, write).await else {
+                    return;
+                };
+                result
+            } else {
+                write.await
+            };
+            if sent.is_err() {
                 return;
             }
             traffic.bytes(0, out.len());

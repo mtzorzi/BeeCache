@@ -20,7 +20,46 @@ BeeCache is an independent open-source engineering project to build a high-perfo
 
 The loopback server supports RESP2 PING, SET, GET, DEL, EXISTS, EXPIRE, TTL,
 PTTL, PERSIST, MGET and MSET. Use synthetic data for
-local development. Authentication and persistence are still pending.
+local development. Persistence remains pending.
+
+### Password authentication and native TLS
+
+The RESP2 listener stays on loopback. Without security settings it accepts
+plain connections and has no password. Set exactly one password source to
+require AUTH on every connection, including before PING.
+
+| Variable | Behavior |
+| --- | --- |
+| BEECACHE_PASSWORD_FILE | Preferred. Read a mounted secret once and strip one final LF or CRLF. All other bytes are significant. |
+| BEECACHE_PASSWORD | UTF-8 environment value, used literally. No CLI or TOML password option. |
+| BEECACHE_TLS_CERT_FILE | PEM leaf certificate followed by any intermediate certificates. |
+| BEECACHE_TLS_KEY_FILE | Matching unencrypted PEM private key, readable only by the service identity. |
+
+Use a randomly generated secret of 1–1024 bytes. Empty or conflicting
+sources fail startup. Use a strong secret even on loopback. Send
+`AUTH password` or `AUTH default password` over RESP2. Successful AUTH returns
+OK. Other commands return NOAUTH until authenticated. Incorrect credentials
+return WRONGPASS. A failed or malformed AUTH locks the connection again.
+AUTH on an unconfigured server returns an error. No ACLs or mutual TLS.
+
+Set both TLS paths for TLS 1.2 or 1.3 on the same RESP2 port. No plaintext
+fallback. The startup checks require a usable identity and matching key.
+Clients must validate the trust chain, validity period and server name.
+Plain AUTH exposes credentials on the wire. Require TLS or a trusted
+encrypted transport for network use. An example using mounted files and
+a certificate valid for localhost follows.
+
+```sh
+BEECACHE_PASSWORD_FILE=/run/secrets/beecache/password \
+BEECACHE_TLS_CERT_FILE=/run/secrets/beecache/tls.crt \
+BEECACHE_TLS_KEY_FILE=/run/secrets/beecache/tls.key \
+cargo run --locked --release
+```
+
+The TLS handshake has five seconds. Initial AUTH has ten seconds after
+transport setup. Both occupy a connection permit. Restart to rotate files.
+Restarting loses volatile data. The separate management HTTP listener
+remains unauthenticated and unencrypted. Keep it on a restricted interface.
 
 ### Pipelines and multi-key commands
 
@@ -235,6 +274,10 @@ No per-request logging. SIGINT and Unix SIGTERM withdraw readiness and drain
 accepted engine commands. See [metric semantics](docs/architecture/MAP.md#observability).
 
 ## Development commands
+
+TLS builds use the local AWS-LC C toolchain. The transport gate needs
+Python 3 with TLS 1.3 and the OpenSSL CLI for temporary test identities.
+Run `python3 -B scripts/check_transport.py` for the focused check.
 
 For container changes run `./scripts/dev.sh scan` on the host. See the [image gate and digest updates](docs/development/SECURITY.md#development-image-gate).
 

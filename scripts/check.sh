@@ -17,5 +17,6 @@ if [[ $# == 0 ]]; then
     cargo deny check licenses
 fi
 python3 scripts/harness.py smoke
+python3 -B scripts/check_transport.py
 git diff --check
 git diff --cached --check
