@@ -82,11 +82,14 @@ async fn run(
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let buffer = plan.buffer;
+    let reply_buffer = plan.reply_buffer;
     let listener = engine
         .listen(
             ([127, 0, 0, 1], port).into(),
             plan.connections,
-            move |s, session| server::handle_sized(s, session, buffer, security.clone()),
+            move |s, session| {
+                server::handle_sized(s, session, buffer, reply_buffer, security.clone())
+            },
         )
         .await?;
     let (reports, reader) = tokio::sync::watch::channel(management::Report::default());

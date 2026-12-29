@@ -30,6 +30,7 @@ pub struct Plan {
     pub storage: usize,
     pub connections: usize,
     pub buffer: usize,
+    pub reply_buffer: usize,
     pub target: u64,
     low: u64,
 }
@@ -58,7 +59,8 @@ impl Plan {
                "cpu":limits.cpus,"memory":limits.memory,"available":limits.free,"remaining_fds":limits.fds,
                "cgroup_cpu":limits.cpu_bound,"cgroup_memory":limits.memory_bound,"container":limits.container,
                "target":plan.target,"workers":plan.workers,"storage":plan.storage,"connections":plan.connections,
-               "queue":plan.queue,"read_max":plan.buffer
+               "queue":plan.queue,"read_max":plan.buffer,
+               "reply_buffer_limit_bytes":plan.reply_buffer
             }),
         );
         Ok(plan)
@@ -144,12 +146,21 @@ impl Plan {
         } else {
             8192
         };
+        // A configured ceiling may only reduce the automatic allowance.
+        let reply_buffer = match c.0.get("reply_buffer_limit_bytes").map(String::as_str) {
+            None | Some("auto") => buffer,
+            Some(value) => match super::storage_bytes(value) {
+                Ok(n) if n > 0 => n.min(buffer),
+                _ => return Err("reply_buffer_limit_bytes requires auto or a positive byte size"),
+            },
+        };
         Ok(Self {
             workers,
             queue,
             storage,
             connections,
             buffer,
+            reply_buffer,
             target,
             low: (memory / 16).min(32 * MIB),
         })
@@ -216,6 +227,35 @@ mod tests {
         assert!(pressure(p.low - 1, p.low, false));
         assert!(pressure(p.low, p.low, true));
         assert!(!pressure(p.low * 2, p.low, true));
+    }
+
+    #[test]
+    fn resource_reply_ceiling_only_reduces_retention() {
+        for (free, expected) in [(96, 2048), (512, 4096), (1024, 8192)] {
+            let limits = Limits {
+                free: free * MIB,
+                ..host()
+            };
+            let default = Plan::size(limits, &Config::default()).unwrap();
+            assert_eq!((default.buffer, default.reply_buffer), (expected, expected));
+            for (value, cap) in [
+                ("auto", expected),
+                ("32KiB", expected),
+                ("1K", 1024),
+                ("777", 777),
+            ] {
+                let plan =
+                    Plan::size(limits, &options(&[("reply_buffer_limit_bytes", value)])).unwrap();
+                assert_eq!((plan.buffer, plan.reply_buffer), (expected, cap));
+                assert_eq!(plan.storage, default.storage);
+                assert_eq!(plan.connections, default.connections);
+            }
+        }
+        for invalid in ["", "0", "-1", "1.5K", "18446744073709551616", "16KiB!"] {
+            assert!(
+                Plan::size(host(), &options(&[("reply_buffer_limit_bytes", invalid)])).is_err()
+            );
+        }
     }
 
     #[test]

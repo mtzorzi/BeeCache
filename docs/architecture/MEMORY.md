@@ -84,10 +84,24 @@ Read buffers grow from 1 KiB to 2, 4 or 8 KiB at target thresholds of
 128 and 512 MiB. TCP_NODELAY is enabled. The requested backlog follows
 the session ceiling up to 1024 and the OS applies its own cap.
 A permit is acquired before accept. Slow writers suspend their own handler.
-Within the session estimate, pipelined replies can retain an additional
-8 KiB per active connection (8 MiB at 1024 sessions). The batch grows on
-demand. A separate single-reply encoder handles responses of 8 KiB or more
-directly and releases capacity larger than the current read buffer after use.
+Within the session estimate, each connection has three independent buffers.
+The read vector starts at 1 KiB. The lazy pipeline batch can retain up to
+8 KiB. The lazy single-reply encoder gets the same automatic ceiling
+as the read vector (2, 4 or 8 KiB). Its actual capacity follows replies
+independently of the read window. The effective retention ceiling is the
+smaller of that budget and the optional positive
+[operator limit](../../README.md#reply-buffer-retention). The server drops
+larger allocations after copying to a batch or completing a direct write,
+before reading again. After encoding a variable-width bulk header, the
+encoder reserves the payload and the final delimiter together. Replies
+of 8 KiB or more still bypass the batch. See [PERF-002](../plans/PERF-002-buffer-reuse.md).
+
+At the largest automatic setting these buffers retain at most 24 KiB per
+connection, or 24 MiB across 1024 sessions. This excludes partial decoder
+state, in-flight replies, allocator overhead, socket queues and TLS.
+A slow write can keep an exceptional allocation live until completion,
+failure or cancellation. Clearing resets length without erasing memory.
+Dropping a buffer need not return resident pages to the OS.
 
 A blocking-pool task samples available headroom once per second. Below
 one sixteenth of startup headroom (threshold capped at 32 MiB), the binary

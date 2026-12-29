@@ -125,6 +125,24 @@ fn reply_wire_format() {
 }
 
 #[test]
+fn bulk_reservation_includes_the_delimiter_across_decimal_widths() {
+    for size in [0, 9, 10, 64, 99, 100, 999, 1000, 1024, 4096, 65536] {
+        let value = vec![0xff; size];
+        let mut out = BytesMut::from(&b"*1\r\n"[..]);
+        let header = format!("*1\r\n${size}\r\n");
+        Reply::Bulk(Some(&value)).encode(&mut out).unwrap();
+        let payload_end = header.len() + size;
+        assert_eq!(&out[..header.len()], header.as_bytes());
+        assert_eq!(&out[header.len()..payload_end], &value);
+        assert_eq!(&out[payload_end..], b"\r\n");
+        if size >= 64 {
+            // A second growth for the delimiter used to double the capacity.
+            assert!(out.capacity() < 2 * payload_end);
+        }
+    }
+}
+
+#[test]
 fn rejects_line_injection_without_partial_output() {
     let mut out = BytesMut::from(&b"+OK\r\n"[..]);
     for reply in [Reply::Simple("X\rY"), Reply::Error("ERR\n+OK")] {

@@ -66,7 +66,7 @@ Command labels use a fixed vocabulary with other and invalid fallbacks.
 | queue_free_slots, queue_capacity, snapshot_age_seconds | Available permits, configured per-worker capacity and sample age at report generation |
 | memory_target_bytes, storage_budget_bytes, available_memory_bytes | Startup process target, storage allowance and sampled headroom |
 | process_resident_memory_bytes, cgroup_memory_current_bytes | Linux VmRSS and first visible memory controller usage (possibly shared). Unavailable samples are omitted. |
-| workers, read_buffer_limit_bytes, connection_limit, ready, memory_pressure | Effective configuration and admission signals |
+| workers, read_buffer_limit_bytes, reply_buffer_limit_bytes, connection_limit, ready, memory_pressure | Effective configuration and admission signals |
 
 ## RESP2 transport and authentication
 
@@ -109,7 +109,9 @@ before encryption or after decryption. AUTH has a fixed command label.
    for its semaphore, and the queued command carries a oneshot reply sender.
    The owner releases the queue slot on receive. No shard reference crosses threads.
 4. The connection worker encodes a missing value as a null bulk string and
-   an empty value as a zero-length bulk string. A framing failure ends the
+   an empty value as a zero-length bulk string. After copying or sending a
+   reply it recycles the [encoder](../plans/PERF-002-buffer-reuse.md)
+   independently of the read window. A framing failure ends the
    connection. A valid frame with a command error permits another command.
 
 ## Multi-key execution

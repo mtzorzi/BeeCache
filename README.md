@@ -94,7 +94,9 @@ Send consecutive RESP2 requests without waiting between writes. Each connection
 executes one command at a time. Replies stay in order and can share a write.
 The server sends pending replies before reading more input, even if the next
 frame is incomplete. An isolated request needs no extra round trip or timer.
-Other clients can run between commands. A pipeline is not a transaction.
+Each connection reuses a [bounded reply buffer](docs/architecture/MEMORY.md#startup-resources)
+independently of the read window. Other clients can run between commands.
+A pipeline is not a transaction.
 
 | Command | Same-shard behavior |
 | --- | --- |
@@ -142,6 +144,7 @@ to 64 KiB. Unknown file keys, duplicate flags and unsafe limits fail startup.
 | storage_bytes | Storage size as below. Omit for automatic sizing. |
 | max_connections | auto or positive active session count, at most 1024 |
 | queue_capacity | auto or 1–256 slots per worker |
+| reply_buffer_limit_bytes | auto or a positive size that caps retained encoder capacity per connection |
 | memory_target_percent | 70–80, default 75 |
 | cpu_request_millis | Optional positive millicore hint, e.g. 500 |
 | memory_request_bytes | Optional positive integer byte hint |
@@ -149,6 +152,25 @@ to 64 KiB. Unknown file keys, duplicate flags and unsafe limits fail startup.
 Request hints guide sizing when the corresponding native cgroup limit is
 absent. Do not pass Kubernetes quantity strings. No cluster API is needed.
 Port, tick and eviction settings remain environment variables.
+
+### Reply buffer retention
+
+The encoder grows on demand. The automatic retention limit follows the
+startup memory target (2, 4 or 8 KiB). A configured size can only lower
+it. Use the [storage size syntax](#storage-budget) with a positive value,
+or set `auto` to restore automatic sizing. For example, select one of
+the following equivalent settings.
+
+- TOML `reply_buffer_limit_bytes = "2KiB"`
+- Environment `BEECACHE_REPLY_BUFFER_LIMIT_BYTES=2KiB`
+- CLI `--reply-buffer-limit-bytes=2KiB`
+
+Check `reply_buffer_limit_bytes` in the startup resources event or
+`beecache_reply_buffer_limit_bytes` in Prometheus for the effective limit.
+A larger reply still goes through. After copying or sending, the server
+releases encoder allocations over the limit. Very low caps can increase
+allocation frequency. This option leaves read sizing, pipeline batching,
+frame limits and storage admission unchanged.
 
 ### Storage budget
 

@@ -44,6 +44,14 @@ def session(sock, secret):
              failure + denied + b"+OK\r\n+PONG\r\n" + b"+PONG\r\n" * 64 +
              failure + denied + b"+OK\r\n" + b"+PONG\r\n" * 64)
 
+    # Cross the encoder retention limit, then re-lock before another read.
+    value = b"\x00\xff\r\n" * 4096
+    get = request(b"GET", b"protected")
+    bulk = b"$16384\r\n" + value + b"\r\n"
+    exchange(sock, request(b"SET", b"protected", value) + get + wrong +
+             get + auth + get + ping,
+             b"+OK\r\n" + bulk + failure + denied + b"+OK\r\n" + bulk + b"+PONG\r\n")
+
 
 def main():
     binary = build()

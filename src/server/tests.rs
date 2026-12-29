@@ -334,6 +334,7 @@ fn resource_pressure_recovery_on_one_connection() {
                             s,
                             session,
                             2048,
+                            1024,
                             move || {
                                 command += 1;
                                 (2..=7).contains(&command)
@@ -456,6 +457,22 @@ fn incomplete_next_frame_does_not_delay_a_reply() {
 
 #[test]
 fn blocked_batch_bounds_dispatch_and_disconnect_stops_it() {
+    check_blocked_writer(
+        b"*1\r\n$4\r\nPING\r\n".repeat(2 * MAX_REPLIES),
+        b'+',
+        MAX_REPLIES,
+    );
+}
+
+#[test]
+fn blocked_large_reply_stops_before_the_next_command() {
+    let mut input = b"*2\r\n$4\r\nPING\r\n$16384\r\n".to_vec();
+    input.extend([0xff; 16384]);
+    input.extend_from_slice(b"\r\n*1\r\n$4\r\nPING\r\n");
+    check_blocked_writer(input, b'$', 1);
+}
+
+fn check_blocked_writer(requests: Vec<u8>, prefix: u8, limit: usize) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -464,17 +481,16 @@ fn blocked_batch_bounds_dispatch_and_disconnect_stops_it() {
             tokio::time::timeout(Duration::from_secs(5), async {
                 let engine = Engine::start(1, 1).unwrap();
                 let listener = engine
-                    .listen(
-                        ([127, 0, 0, 1], 0).into(),
-                        1,
-                        |mut socket, session| async move {
+                    .listen(([127, 0, 0, 1], 0).into(), 1, move |mut socket, session| {
+                        let requests = requests.clone();
+                        async move {
                             // Force a short write followed by Pending, independent of TCP buffer sizes.
                             let (writer, mut reader) = tokio::io::duplex(1);
-                            let requests = b"*1\r\n$4\r\nPING\r\n".repeat(2 * MAX_REPLIES);
                             let calls = std::cell::Cell::new(0u8);
                             let mut handler = pin!(serve(
                                 tokio::io::join(&requests[..], writer),
                                 session,
+                                1024,
                                 1024,
                                 || {
                                     calls.set(calls.get() + 1);
@@ -486,18 +502,18 @@ fn blocked_batch_bounds_dispatch_and_disconnect_stops_it() {
                             let first = poll_fn(|cx| Poll::Ready(handler.as_mut().poll(cx))).await;
                             assert!(first.is_pending());
                             let before = calls.get();
-                            assert_eq!(reader.read_u8().await.unwrap(), b'+');
+                            assert_eq!(reader.read_u8().await.unwrap(), prefix);
                             drop(reader);
                             handler.await;
                             socket.write_all(&[before, calls.get()]).await.unwrap();
-                        },
-                    )
+                        }
+                    })
                     .await
                     .unwrap();
                 let mut client = TcpStream::connect(listener.address).await.unwrap();
                 let mut counts = [0; 2];
                 client.read_exact(&mut counts).await.unwrap();
-                assert!((1..=MAX_REPLIES as u8).contains(&counts[0]));
+                assert!((1..=limit as u8).contains(&counts[0]));
                 assert_eq!(counts[0], counts[1]);
                 engine.shutdown().await.unwrap();
             })
@@ -531,4 +547,108 @@ fn pending_owner_cannot_hold_earlier_replies() {
             release.send(42).unwrap();
             assert_eq!(command.await.unwrap().0.unwrap(), 42);
         });
+}
+
+#[test]
+fn reply_capacity_tracks_demand_and_drops_oversized_buffers() {
+    for limit in [2048, 4096, 8192] {
+        let mut out = BytesMut::new();
+        assert_eq!(out.capacity(), 0);
+        for size in [64, limit / 2] {
+            let value = vec![0xff; size];
+            Reply::Bulk(Some(&value)).encode(&mut out).unwrap();
+            let capacity = out.capacity();
+            assert!((out.len()..=limit).contains(&capacity));
+            let ptr = out.as_ptr();
+            recycle_reply(&mut out, limit);
+            for _ in 0..2 {
+                for reply in [Reply::Simple("OK"), Reply::Bulk(Some(&value))] {
+                    assert!(out.is_empty());
+                    reply.encode(&mut out).unwrap();
+                    assert_eq!(out.as_ptr(), ptr);
+                    assert_eq!(out.capacity(), capacity);
+                    recycle_reply(&mut out, limit);
+                }
+            }
+        }
+        for size in [limit, MAX_FRAME] {
+            Reply::Bulk(Some(&vec![0; size])).encode(&mut out).unwrap();
+            assert!(out.len() > limit);
+            recycle_reply(&mut out, limit);
+            assert_eq!(out.capacity(), 0);
+        }
+    }
+}
+
+#[test]
+fn retention_uses_the_planned_limit_including_equality() {
+    let mut out = BytesMut::with_capacity(4096);
+    let capacity = out.capacity();
+    recycle_reply(&mut out, capacity);
+    assert_eq!(out.capacity(), capacity);
+    recycle_reply(&mut out, capacity - 1);
+    assert_eq!(out.capacity(), 0);
+}
+
+#[test]
+fn binary_set_get_depths_reuse_one_session_on_both_routes() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let engine = Engine::start(2, 1).unwrap();
+                let listener = engine
+                    .listen(([127, 0, 0, 1], 0).into(), 2, handle)
+                    .await
+                    .unwrap();
+                // Round-robin connections with the same key exercise both routes.
+                let mut a = TcpStream::connect(listener.address).await.unwrap();
+                let mut b = TcpStream::connect(listener.address).await.unwrap();
+                for depth in [1, 4, 16, 32, 64] {
+                    for socket in [&mut a, &mut b] {
+                        for size in [64, 1024, 32 * 1024, 64] {
+                            let value = b"\0\xff\r\n".repeat(size / 4);
+                            let mut bulk = format!("${size}\r\n").into_bytes();
+                            bulk.extend_from_slice(&value);
+                            bulk.extend_from_slice(b"\r\n");
+                            socket
+                                .write_all(b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n")
+                                .await
+                                .unwrap();
+                            socket.write_all(&bulk).await.unwrap();
+                            let mut ok = [0; 5];
+                            socket.read_exact(&mut ok).await.unwrap();
+                            assert_eq!(&ok, b"+OK\r\n");
+                            let get = b"*2\r\n$3\r\nGET\r\n$1\r\nk\r\n";
+                            socket.write_all(&get.repeat(depth)).await.unwrap();
+                            let mut reply = vec![0; bulk.len()];
+                            for _ in 0..depth {
+                                socket.read_exact(&mut reply).await.unwrap();
+                                assert_eq!(reply, bulk);
+                            }
+                        }
+                    }
+                }
+                engine.shutdown().await.unwrap();
+            })
+            .await
+            .unwrap();
+        });
+}
+
+#[test]
+fn maximum_wire_frame_then_small_reply_then_overflow() {
+    let overhead = b"*2\r\n$4\r\nPING\r\n$1048576\r\n\r\n".len();
+    let data = vec![0xff; MAX_FRAME - overhead];
+    let mut expected = format!("${}\r\n", data.len()).into_bytes();
+    expected.extend_from_slice(&data);
+    expected.extend_from_slice(b"\r\n+PONG\r\n-ERR protocol error\r\n");
+    let overflow = format!("*2\r\n$4\r\nPING\r\n${}\r\n", data.len() + 1);
+    exchange(
+        &[&[b"PING", &data], &[b"PING"]],
+        overflow.as_bytes(),
+        &expected,
+    );
 }

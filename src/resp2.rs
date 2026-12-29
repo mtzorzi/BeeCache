@@ -179,6 +179,7 @@ pub enum Reply<'a> {
 impl Reply<'_> {
     /// Append one reply. Invalid lines leave the output unchanged.
     pub fn encode(&self, out: &mut BytesMut) -> Result<(), Error> {
+        let trailer = b"\r\n";
         match self {
             Self::Simple(line) | Self::Error(line) => {
                 if line.contains(['\r', '\n']) {
@@ -202,10 +203,13 @@ impl Reply<'_> {
             Self::Bulk(None) => out.extend_from_slice(b"$-1"),
             Self::Bulk(Some(data)) => {
                 write!(out, "${}\r\n", data.len()).expect("infallible buffer formatting");
+                // The variable-length header is already in the buffer.
+                // Grow once for the payload and its trailing delimiter.
+                out.reserve(data.len() + trailer.len());
                 out.extend_from_slice(data);
             }
         }
-        out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(trailer);
         Ok(())
     }
 }
