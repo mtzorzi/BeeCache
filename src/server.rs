@@ -21,13 +21,21 @@ const MAX_ARGS: usize = 16;
 
 #[cfg(test)]
 pub async fn handle(socket: TcpStream, session: Session) {
-    handle_sized(socket, session, 8192, Security::default()).await
+    handle_sized(
+        socket,
+        session,
+        MAX_BATCH_BYTES,
+        MAX_BATCH_BYTES,
+        Security::default(),
+    )
+    .await
 }
 
 pub async fn handle_sized(
     socket: TcpStream,
     session: Session,
     max_read: usize,
+    reply_limit: usize,
     security: Security,
 ) {
     let traffic = Connection::open();
@@ -40,6 +48,7 @@ pub async fn handle_sized(
                 &mut tls,
                 session,
                 max_read,
+                reply_limit,
                 crate::resources::under_pressure,
                 access,
                 traffic,
@@ -52,6 +61,7 @@ pub async fn handle_sized(
             socket,
             session,
             max_read,
+            reply_limit,
             crate::resources::under_pressure,
             access,
             traffic,
@@ -144,6 +154,7 @@ async fn serve(
     mut socket: impl AsyncRead + AsyncWrite + Unpin,
     mut session: Session,
     max_read: usize,
+    reply_limit: usize,
     mut pressure: impl FnMut() -> bool,
     mut access: Access,
     traffic: Connection,
@@ -199,7 +210,6 @@ async fn serve(
                     return;
                 }
             };
-            out.clear();
             let start = Instant::now();
             let was_locked = access.locked;
             let auth = access.check(&args);
@@ -271,10 +281,8 @@ async fn serve(
                     }
                 }
             }
-            // Do not retain a large GET or MGET buffer on an idle session.
-            if out.capacity() > buf.len() {
-                out = BytesMut::new();
-            }
+            // Retention is independent of the current read window.
+            recycle_reply(&mut out, reply_limit);
         }
         // Includes partial next frames. Never wait for bytes to fill a batch.
         if replies.flush(&mut socket, &traffic).await.is_err() {
@@ -438,6 +446,14 @@ async fn execute(
         .encode(out)
         .expect("static reply lines contain no CR or LF");
     Ok(())
+}
+
+fn recycle_reply(out: &mut BytesMut, limit: usize) {
+    if out.capacity() > limit {
+        *out = BytesMut::new();
+    } else {
+        out.clear();
+    }
 }
 
 #[cfg(test)]

@@ -53,6 +53,11 @@ Keep the [engineering harness](docs/development/HARNESS.md) available throughout
 - [ ] Implement standalone Kubernetes deployment and the official Helm chart per [ADR-015](docs/adr/015-kubernetes.md).
 - [ ] Validate Kubernetes operations and integration with [resource auto-tuning](docs/adr/005-autotuning.md).
 
+### Measured performance work
+
+- [x] [PERF-001](docs/plans/PERF-001-resp2-batching.md) — Bounded RESP2 reply batching.
+- [ ] [PERF-002](docs/plans/PERF-002-regression-review.md) — Verify adaptive reply retention, optional limits and pipeline regressions.
+
 ### Final validation and release
 
 - [ ] Run reproducible comparative benchmarks on controlled Linux hardware under equivalent resource budgets ([ADR-011](docs/adr/011-testing.md)). Include single-worker and multi-worker runs.

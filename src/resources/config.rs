@@ -1,11 +1,12 @@
 use std::{collections::BTreeMap, env, fs::File, io::Read};
 
 type Map = BTreeMap<String, String>;
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 8] = [
     "workers",
     "storage_bytes",
     "max_connections",
     "queue_capacity",
+    "reply_buffer_limit_bytes",
     "memory_target_percent",
     "cpu_request_millis",
     "memory_request_bytes",
@@ -126,6 +127,10 @@ impl Config {
 #[test]
 fn resource_toml_rejects_unknown_and_duplicate_options() {
     assert!(parse("unknown=1").is_err());
+    assert_eq!(
+        parse("reply_buffer_limit_bytes='2KiB'").unwrap()["reply_buffer_limit_bytes"],
+        "2KiB"
+    );
     assert!(parse("workers=1\nworkers=2").is_err());
     assert_eq!(
         parse("storage_bytes='32M'").unwrap()["storage_bytes"],

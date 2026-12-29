@@ -23,6 +23,7 @@ pub(super) fn render(
         ("connection_limit", Some(plan.connections as u64)),
         ("queue_capacity", Some(plan.queue as u64)),
         ("read_buffer_limit_bytes", Some(plan.buffer as u64)),
+        ("reply_buffer_limit_bytes", Some(plan.reply_buffer as u64)),
     ] {
         if let Some(v) = value {
             writeln!(text, "# TYPE beecache_{name} gauge\nbeecache_{name} {v}").unwrap();
